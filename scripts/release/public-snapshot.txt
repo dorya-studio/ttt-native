@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The public source snapshot: which tracked files leave the private repository.
+# One rule per line, "+ GLOB" to take and "- GLOB" to leave out; the last rule that matches a
+# path decides (a GLOB ending in "/" matches everything below it). scripts/ci/gpl-free.py
+# snapshot applies it to `git ls-files` and checks every selected file for third-party copyright
+# lines, pin paths and personal strings; `--export DIR` writes the snapshot.
+# scripts/release/make-snapshot.py puts scripts/release/PUBLIC-README.md, PUBLIC-NOTICE.md and
+# PUBLIC-BUILDING.md at the snapshot's root as README.md, NOTICE.md and BUILDING.md; the
+# repository's own README.md and NOTICE.md (which also lists private test material) are never
+# copied.
+#
+# Left out: game analysis and working notes (decomp/, docs/), the CI configuration and the test
+# oracles with every transcribed third-party row (tests/, engines/, recomp/tests/fpu/, the
+# encoder list, console and ps2autotests rows; the clean-room vectors runtime/native/tests/vectors/,
+# outputs of the replaced code), the review logs (runtime/*/REVIEW.md), the Korean
+# player README (releases ship README-en.txt only), and the game-package metadata of the retired
+# frontend (games/ except games/ttt/module/, the recipe local translation needs; tools/game_tool.py
+# and its forwarder tools/profile_tool.py), tools/sim_lock.py (the simulation guard: it reads
+# maintainer documents and goldens that stay private), the maintainers' game-analysis and asset
+# tools (tools/ttt_tex/, the texture and HUD font packs; tools/census/, the disc census, and
+# tools/facts/, which imports the census's reader and validator) and the developers' Windows
+# launcher scripts/windows/play.bat.
+
++ LICENSE
++ README.md
++ NOTICE.md
++ BUILDING.md
++ REUSE.toml
++ .editorconfig
++ .gitattributes
++ .gitignore
+# The README's pictures: never in git, added by make-snapshot.py --media.
++ docs/media/
+
++ runtime/
+- runtime/*/REVIEW.md
+- runtime/native/tests/vectors/
++ recomp/
+- recomp/tests/fpu/
+- recomp/tests/test_armsx2.cpp
+- recomp/tests/mipsencode_calls.inc
+- recomp/tests/shim/
+- recomp/tests/vu0/ps2autotests_rows.inc
+- recomp/tests/vu0/test_vu0_ps2autotests.cpp
+- recomp/tests/e2e_branch_rows.inc
+- recomp/tests/p1_manifest.json
+- recomp/tests/test_p1_manifest.cpp
+
++ tools/
+- tools/tests/
+- tools/testdata/
+- tools/game_tool.py
+- tools/profile_tool.py
+- tools/sim_lock.py
+- tools/ttt_tex/
+- tools/census/
+- tools/facts/
++ games/ttt/module/
++ scripts/release/
+- scripts/release/README-ko.txt
+- scripts/release/PUBLIC-README.md
+- scripts/release/PUBLIC-NOTICE.md
+- scripts/release/PUBLIC-BUILDING.md
++ scripts/windows/
+- scripts/windows/play.bat
++ scripts/lib/
++ scripts/hooks/

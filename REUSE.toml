@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Licence of files that cannot carry an SPDX line themselves (REUSE specification 3.x).
+version = 1
+
+# JSON cannot carry a comment header: this file names its licence inside an "about" string, where
+# a REUSE tool would read the rest of that string as the licence expression. This annotation
+# states it instead: "override" makes a REUSE tool take only these lines and not read the file
+# ("aggregate" would still read the string; REUSE specification 3.3, as reuse 6.2.0 implements it).
+[[annotations]]
+path = ["tools/guard/rules.json"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the TTT-Native contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"

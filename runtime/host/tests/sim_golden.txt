@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# rt_host.sim_golden's state hashes (the simulation's CI canary): numbers only. Written by
+# RT_SIM_GOLDEN_WRITE=1 build/runtime/host/rt_host_tests sim_golden; tools/sim_lock.py checks
+# that `table` is the version table's of runtime/host/include/rt_host/sim_version.h.
+table 0x2bb9bf76a4edc574
+programs 1
+float 0xa1ede8ca6837a74a
+threads 0xf7441322955e54af
+vu 0xa03568ec9872cd7f

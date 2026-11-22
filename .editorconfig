@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+# C, C++ and Objective-C: tabs, width 4.
+[*.{c,cc,cpp,cxx,h,hh,hpp,m,mm,inl}]
+indent_style = tab
+tab_width = 4
+
+[{CMakeLists.txt,*.cmake}]
+indent_style = tab
+tab_width = 4
+
+[*.{json,yml,yaml,md,html,in}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{ps1,cmd}]
+end_of_line = crlf
+
+# git format-patch output: never touch whitespace or line endings.
+[*.patch]
+trim_trailing_whitespace = false
+insert_final_newline = unset
+end_of_line = unset
+indent_style = unset

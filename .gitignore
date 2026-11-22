@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build and test outputs (anchored at the root: scripts/build/ and similar folders are sources).
+/build/
+/dist/
+/out/
+/test-out/
+/.ccache/
+/deps-build/
+
+# Local work and generated-code folders of the recompiler (rc-analyze, rc-codegen, gamelab).
+# Game work belongs in the player's data folder outside every git work tree, and the rc tools
+# refuse output paths inside one; these lines are the second line of defence.
+/work/
+/generated/
+/recomp-out/
+
+# Every name the data guard refuses (tools/guard/rules.json "names").
+# Ignoring them keeps an accidental `git add .` from staging game data; the hooks still catch a
+# forced add.
+# N-DISC
+*.iso
+*.bin
+*.img
+*.cdr
+*.chd
+*.cso
+*.zso
+*.mdf
+*.mds
+*.nrg
+*.ecm
+*.cue
+*.toc
+*.ccd
+*.sub
+*.isz
+*.dax
+*.gcz
+*.wbfs
+# N-BIOS
+scph*
+*.rom0
+*.rom1
+*.rom2
+*.erom
+*.nvm
+*.mec
+bios*.rom
+ps2*bios*
+# N-SAVE (memory cards, including arcade cards and folder cards, and save states)
+*.ps2
+*.mcd
+*.mcr
+*.mc2
+*.psu
+*.max
+*.cbs
+*.sps
+*.xps
+*.p2s
+*.p2s.backup
+mcd00?.*
+*.conquestcard*
+_pcsx2_superblock
+_pcsx2_index
+_pcsx2_meta*
+# N-GSDUMP
+*.gs
+*.gs.xz
+*.gs.zst
+*.gs.zip
+*.gs.gz
+# N-MINIDUMP
+*.dmp
+*.mdmp
+*.core
+core.[0-9]*
+# N-SECRET
+*.p12
+*.pfx
+*.p8
+*.cer
+*.pvk
+*.snk
+*.mobileprovision
+*.keychain*
+.env
+*.env
+key.json
+*.pem
+# N-ARCHIVE
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.*
+*.tgz
+*.tbz2
+*.txz
+*.xz
+*.zst
+*.gz
+*.gzip
+*.bz2
+*.lz4
+*.lzma
+*.cab
+*.dmg
+*.pkg
+*.msi
+*.7z.[0-9][0-9][0-9]
+*.zip.[0-9][0-9][0-9]
+*.z[0-9][0-9]
+*.r[0-9][0-9]
+*.[0-9][0-9][0-9]
+# N-CAPTURE (videos, PS2 streams, the engine's capture folders)
+*.mp4
+*.mkv
+*.webm
+*.avi
+*.mov
+*.vag
+*.xa
+*.pss
+*.str
+snaps
+videos
+# N-MEDIA
+*.wav
+*.flac
+*.ogg
+*.mp3
+# N-PS2-EXE: the game's executables and modules. PS2 discs name them in upper case and git
+# ignores case only on case-insensitive file systems, so case-folded copies follow the rule's
+# own patterns.
+s[cl][a-z][a-z]_[0-9][0-9][0-9].[0-9][0-9]*
+p[a-z]px_[0-9][0-9][0-9].[0-9][0-9]*
+s[cl][a-z][a-z][-_][0-9][0-9][0-9][0-9][0-9]*.elf
+s[cl][a-z][a-z][0-9][0-9][0-9][0-9][0-9]*.elf
+system.cnf
+system.cnf;*
+*.irx
+*.irx;*
+*.erx
+*.erx;*
+[Ss][CcLl][A-Za-z][A-Za-z]_[0-9][0-9][0-9].[0-9][0-9]*
+[Pp][A-Za-z][Pp][Xx]_[0-9][0-9][0-9].[0-9][0-9]*
+[Ss][CcLl][A-Za-z][A-Za-z][-_][0-9][0-9][0-9][0-9][0-9]*.[Ee][Ll][Ff]
+[Ss][CcLl][A-Za-z][A-Za-z][0-9][0-9][0-9][0-9][0-9]*.[Ee][Ll][Ff]
+[Ss][Yy][Ss][Tt][Ee][Mm].[Cc][Nn][Ff]
+[Ss][Yy][Ss][Tt][Ee][Mm].[Cc][Nn][Ff];*
+*.[Ii][Rr][Xx]
+*.[Ii][Rr][Xx];*
+*.[Ee][Rr][Xx]
+*.[Ee][Rr][Xx];*
+# N-GAME-PATCH (PCSX2 patch and cheat files)
+*.pnach
+*.[Pp][Nn][Aa][Cc][Hh]
+# N-RC-TRACE (traces, O1c snapshots, VU captures)
+*.rctrace*
+*.rcsnap*
+*.vucap*
+# N-RC-LEARNED
+learned.db*
+*.learned.db*
+# N-RC-FACTS (game facts stay on the player's machine)
+facts.toml
+*.facts.toml
+# N-RC-CENSUS (unfiltered census output)
+census-raw*
+*.census-raw*
+
+# Local tools
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.claude/settings.local.json

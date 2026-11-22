@@ -1,0 +1,403 @@
+{
+  "schema": "appliance-guard-rules/2",
+  "about": [
+    "SPDX-License-Identifier: GPL-3.0-or-later",
+    "Data guard rules, with the recompilation-pipeline rules and markers. Read by tools/guard.py.",
+    "Schema 2 added the content types elf_type and marker_line (with its utf16 option) and the whole_file option of bytes; a guard that knows only schema 1 refuses this file instead of skipping rules.",
+    "Every rule applies only under the listed policies: 'repo' (repository content) or 'artifact' (build and test outputs, release assets, reports).",
+    "names: case-insensitive fnmatch globs on the base name and on every directory name of a file, blob or archive member path (a folder memory card 'Mcd001.ps2/' is caught by its files). .gitignore lists every pattern verbatim, plus case-folded copies of the disc-derived ones, because git ignores case only on case-insensitive file systems.",
+    "sizes: exact byte sizes of a file or of a decompressed member.",
+    "size_cap: top-level files and blobs only; lifted only by an exact SHA-256 in .guard-allowlist; never lifts any other rule.",
+    "content: checks on the first limits.head_bytes of a file or member. Types: bytes (hex with ?? wildcards, at 'offsets' or anywhere in the first 'search_within' bytes, or with whole_file: true anywhere in all the content read, streamed beyond the head; optional size_eq/size_min), gsdump, elf_machine (e_machine == 'machine', read in both byte orders whatever EI_DATA declares), elf_type (e_type in 'e_types', any e_machine, both byte orders), marker_line (a line that holds only the 'hex' marker inside one of the comment openers 'line_prefixes', optionally closed by one of 'line_suffixes' and optionally led by one of the single-character diff marks 'line_marks'; lines end at LF, CR or CRLF; with utf16: true also in UTF-16LE or UTF-16BE text; a line that merely mentions the marker does not match), text_regex (only for base names matching 'names').",
+    "archive_members: base names of zip members that mark the whole zip.",
+    "containers: how to recognise content that is opened and scanned member by member (both policies, up to limits.max_archive_depth levels, members read up to limits.max_member_bytes; deeper is E-TOO-DEEP). A container with probe: true has a weak magic: content whose header is implausible or that fails to decode is not that format, and what decoded before a failure is still judged. A zip is also recognised by its end-of-central-directory record when bytes precede it (self-extractor stubs, script headers).",
+    "Hex strings never hold the raw magic text, so this file never matches its own rules."
+  ],
+  "limits": {
+    "head_bytes": 1048576,
+    "max_member_bytes": 67108864,
+    "max_archive_depth": 3
+  },
+  "names": [
+    {
+      "id": "N-DISC",
+      "policies": ["repo", "artifact"],
+      "patterns": ["*.iso", "*.bin", "*.img", "*.cdr", "*.chd", "*.cso", "*.zso", "*.mdf", "*.mds", "*.nrg",
+                   "*.ecm", "*.cue", "*.toc", "*.ccd", "*.sub", "*.isz", "*.dax", "*.gcz", "*.wbfs"]
+    },
+    {
+      "id": "N-BIOS",
+      "policies": ["repo", "artifact"],
+      "patterns": ["scph*", "*.rom0", "*.rom1", "*.rom2", "*.erom", "*.nvm", "*.mec", "bios*.rom", "ps2*bios*"]
+    },
+    {
+      "id": "N-SAVE",
+      "policies": ["repo", "artifact"],
+      "patterns": ["*.ps2", "*.mcd", "*.mcr", "*.mc2", "*.psu", "*.max", "*.cbs", "*.sps", "*.xps", "*.p2s",
+                   "*.p2s.backup", "mcd00?.*", "*.conquestcard*", "_pcsx2_superblock", "_pcsx2_index", "_pcsx2_meta*"],
+      "note": "*.mc2 and *.conquestcard* cover Namco System 246 arcade cards, e.g. ARMSX2's bin/resources/arcade/NM00007.conquestcard.gzip; _pcsx2_* are the files of a PCSX2 folder memory card (pcsx2/SIO/Memcard/MemoryCardFolder.cpp)"
+    },
+    {
+      "id": "N-GSDUMP",
+      "policies": ["repo", "artifact"],
+      "patterns": ["*.gs", "*.gs.xz", "*.gs.zst", "*.gs.zip", "*.gs.gz"]
+    },
+    {
+      "id": "N-MINIDUMP",
+      "policies": ["repo", "artifact"],
+      "patterns": ["*.dmp", "*.mdmp", "*.core", "core.[0-9]*"],
+      "note": "core.[0-9]* (Linux core.<pid>) rather than core.*, so source files such as 3rdparty fmt/core.h in the source bundle are not flagged"
+    },
+    {
+      "id": "N-SECRET",
+      "policies": ["repo", "artifact"],
+      "patterns": ["*.p12", "*.pfx", "*.p8", "*.cer", "*.pvk", "*.snk", "*.mobileprovision", "*.keychain*",
+                   ".env", "*.env", "key.json", "*.pem"]
+    },
+    {
+      "id": "N-ARCHIVE",
+      "policies": ["repo"],
+      "patterns": ["*.zip", "*.7z", "*.rar", "*.tar", "*.tar.*", "*.tgz", "*.tbz2", "*.txz", "*.xz", "*.zst",
+                   "*.gz", "*.gzip", "*.bz2", "*.lz4", "*.lzma", "*.cab", "*.dmg", "*.pkg", "*.msi",
+                   "*.7z.[0-9][0-9][0-9]", "*.zip.[0-9][0-9][0-9]", "*.z[0-9][0-9]", "*.r[0-9][0-9]", "*.[0-9][0-9][0-9]"],
+      "note": "the last five are split-archive volumes (7-Zip .001, Info-ZIP .z01, RAR .r00): each volume can stay under the size cap"
+    },
+    {
+      "id": "N-CAPTURE",
+      "policies": ["repo", "artifact"],
+      "patterns": ["*.mp4", "*.mkv", "*.webm", "*.avi", "*.mov", "*.vag", "*.xa", "*.pss", "*.str", "snaps", "videos"],
+      "note": "videos, PS2 movie and audio streams, and the engine's capture folders (snaps/ holds screenshots, videos/ recordings): H1 forbids game screenshots and videos in artifacts too"
+    },
+    {
+      "id": "N-MEDIA",
+      "policies": ["repo"],
+      "patterns": ["*.wav", "*.flac", "*.ogg", "*.mp3"],
+      "note": "audio files in the repository; the engine's own resources/sounds/*.wav ship in packages, so artifacts may hold audio"
+    },
+    {
+      "id": "N-PS2-EXE",
+      "policies": ["repo", "artifact"],
+      "patterns": ["s[cl][a-z][a-z]_[0-9][0-9][0-9].[0-9][0-9]*", "p[a-z]px_[0-9][0-9][0-9].[0-9][0-9]*",
+                   "s[cl][a-z][a-z][-_][0-9][0-9][0-9][0-9][0-9]*.elf", "s[cl][a-z][a-z][0-9][0-9][0-9][0-9][0-9]*.elf",
+                   "system.cnf", "system.cnf;*", "*.irx", "*.irx;*", "*.erx", "*.erx;*"],
+      "note": "the game's executables and modules as a disc names them: the boot ELF (SLUS_200.01, also with the ISO9660 ';1' suffix or an added extension; PBPX/PAPX bundle and demo discs), serial-named ELF copies (SLUS-20001.elf, SLUS20001.elf), SYSTEM.CNF, IOP modules (.irx) and EE relocatable modules (.erx)"
+    },
+    {
+      "id": "N-GAME-PATCH",
+      "policies": ["repo", "artifact"],
+      "patterns": ["*.pnach"],
+      "note": "PCSX2 patch and cheat files: patch codes for a game's executable (game-derived, H1); the pinned engine has three under tests/ and a patches.zip under platforms/, both outside every bundle"
+    },
+    {
+      "id": "N-RC-TRACE",
+      "policies": ["repo", "artifact"],
+      "patterns": ["*.rctrace*", "*.rcsnap*", "*.vucap*"],
+      "note": "our run traces with register or memory values, O1c snapshots and VU microprogram captures (PCSX2VUC); synthetic ones are generated at test time and never stored"
+    },
+    {
+      "id": "N-RC-LEARNED",
+      "policies": ["repo", "artifact"],
+      "patterns": ["learned.db*", "*.learned.db*"],
+      "note": "the runtime's learned-entry database (missed targets, VU recipes, text-store sites) and its journal files"
+    },
+    {
+      "id": "N-RC-FACTS",
+      "policies": ["repo", "artifact"],
+      "patterns": ["facts.toml", "*.facts.toml"],
+      "note": "game facts written by rc-analyze; they stay on the player's machine and never enter a package. The schema (facts.schema.json) is not matched"
+    },
+    {
+      "id": "N-RC-CENSUS",
+      "policies": ["repo", "artifact"],
+      "patterns": ["census-raw*", "*.census-raw*"],
+      "note": "unfiltered census output; only the numbers-only report (any other name) may leave the disc owner's machine"
+    }
+  ],
+  "sizes": [
+    {
+      "id": "S-MEMCARD-SIZE",
+      "policies": ["repo", "artifact"],
+      "exact_bytes": [8650752],
+      "note": "8 MiB PS2 memory card with ECC: 16384 pages x 528 bytes"
+    }
+  ],
+  "size_cap": {
+    "id": "S-SIZE>1MiB",
+    "policies": [],
+    "max_bytes": 1048576
+  },
+  "content": [
+    {
+      "id": "M-ISO9660",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "4344303031",
+      "offsets": [32769, 37385, 37649, 37657, 39193, 339969, 344857, 346393],
+      "note": "'CD001' where InputIsoFile::tryIsoType looks (pcsx2/CDVD/InputIsoFile.cpp:245-300): base + 16*sector + 25 - blockofs for 2048/24, 2336/16, 2352/0, 2448/0, the +150-sector (Nero) variants, and Mode 1 raw 2352/8 (0x8001 0x9209 0x9311 0x9319 0x9919 0x53001 0x54319 0x54919)"
+    },
+    {
+      "id": "M-CHD",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "4d436f6d70724844",
+      "offsets": [0],
+      "note": "'MComprHD'"
+    },
+    {
+      "id": "M-CSO",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "4349534f",
+      "offsets": [0],
+      "note": "'CISO'"
+    },
+    {
+      "id": "M-ZSO",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "5a49534f",
+      "offsets": [0],
+      "note": "'ZISO'"
+    },
+    {
+      "id": "M-ECM",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "45434d00",
+      "offsets": [0],
+      "note": "'ECM' NUL"
+    },
+    {
+      "id": "M-PS2-ROMDIR",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "5245534554 0000000000 ???????????? 524f4d444952 00000000",
+      "search_within": 1048576,
+      "note": "romdir entries 'RESET' and 'ROMDIR' (10-byte NUL-padded names, 6 bytes between) in the first MiB (pcsx2/ps2/BiosTools.cpp)"
+    },
+    {
+      "id": "M-PS2-MEMCARD",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "536f6e7920505332204d656d6f7279204361726420466f726d617420",
+      "offsets": [0],
+      "note": "'Sony PS2 Memory Card Format ' (the PS2 card superblock)"
+    },
+    {
+      "id": "M-PS1-MEMCARD",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "4d430000",
+      "offsets": [0],
+      "size_eq": 131072,
+      "note": "'MC' NUL NUL in a 128 KiB file"
+    },
+    {
+      "id": "M-ARCADE-MEMCARD",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "4d656d6f7279204361726420666f7220",
+      "offsets": [0],
+      "size_min": 131072,
+      "note": "'Memory Card for ' at offset 0 of at least 128 KiB: Namco System 246 cards such as 'Memory Card for SoulCaliburII' (pcsx2/Arcade/ArcadeFiles.cpp); the size bound keeps prose from matching"
+    },
+    {
+      "id": "M-GSDUMP",
+      "policies": ["repo", "artifact"],
+      "type": "gsdump",
+      "serial_offset": 36,
+      "state_version_lt": 1000,
+      "state_size_gt": 1048576,
+      "note": "u32 0xFFFFFFFF, u32 header_size, then GSDumpHeader {state_version, state_size, serial_offset == sizeof(GSDumpHeader) == 36, ...} with a state above 1 MiB (pcsx2/GS/GSDump.cpp:68-95, GSDump.h:38-49); all little-endian"
+    },
+    {
+      "id": "M-MIPS-ELF",
+      "policies": ["repo", "artifact"],
+      "type": "elf_machine",
+      "machine": 8,
+      "note": "ELF with e_machine == EM_MIPS (8), read in both byte orders (a flipped EI_DATA byte must not hide it): PS2 executables and IRX modules"
+    },
+    {
+      "id": "M-LFS-POINTER",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "76657273696f6e2068747470733a2f2f6769742d6c66732e6769746875622e636f6d2f737065632f7631",
+      "offsets": [0],
+      "note": "Git LFS pointer file: 'version https://git-lfs.github.com/spec/v1'"
+    },
+    {
+      "id": "M-LFS-ATTRIBUTES",
+      "policies": ["repo", "artifact"],
+      "type": "text_regex",
+      "names": [".gitattributes"],
+      "regex": "filter\\s*=\\s*lfs",
+      "note": "a .gitattributes that routes files through Git LFS"
+    },
+    {
+      "id": "M-OPAQUE-ARCHIVE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "377abcaf271c",
+      "offsets": [0],
+      "note": "7z: the stdlib cannot open it"
+    },
+    {
+      "id": "M-OPAQUE-ARCHIVE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "526172211a07",
+      "offsets": [0],
+      "note": "RAR 4 and 5: the stdlib cannot open it"
+    },
+    {
+      "id": "M-OPAQUE-ARCHIVE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "28b52ffd",
+      "offsets": [0],
+      "note": "zstd frame (PCSX2 writes GS dumps as .gs.zst): no stdlib zstd before Python 3.14; nothing in the repository or our outputs is zstd"
+    },
+    {
+      "id": "M-OPAQUE-ARCHIVE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "04224d18",
+      "offsets": [0],
+      "note": "LZ4 frame: no stdlib LZ4"
+    },
+    {
+      "id": "M-OPAQUE-ARCHIVE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "504b0708",
+      "offsets": [0],
+      "note": "split or spanned zip segment (Info-ZIP .z01 starts with the spanning signature): one segment cannot be opened"
+    },
+    {
+      "id": "M-OPAQUE-ARCHIVE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "504b3030",
+      "offsets": [0],
+      "note": "'PK00', the temporary spanning marker of a split zip"
+    },
+    {
+      "id": "M-PS2-ICONSYS",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "50533244",
+      "offsets": [0],
+      "size_eq": 964,
+      "note": "'PS2D' in a 964-byte file: the icon.sys of a PS2 save folder (a save copied out of a folder memory card)"
+    },
+    {
+      "id": "M-IRX",
+      "policies": ["repo", "artifact"],
+      "type": "elf_type",
+      "e_types": [65408, 65409],
+      "note": "ELF with e_type ET_SCE_IOPRELEXEC 0xFF80 or ET_SCE_IOPRELEXEC2 0xFF81 (ps2sdk iop/system/loadcore/src/loadcore.c:203-204, Play! Source/iop/IopBios.h:579-580), whatever e_machine says: IOP modules"
+    },
+    {
+      "id": "M-ERX",
+      "policies": ["repo", "artifact"],
+      "type": "elf_type",
+      "e_types": [65424, 65425],
+      "note": "ELF with e_type ET_SCE_EERELEXEC 0xFF90 or ET_SCE_EERELEXEC2 0xFF91 (ps2sdk loadcore.c:205-206): EE relocatable modules"
+    },
+    {
+      "id": "M-SNR2",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "534e5232",
+      "offsets": [0],
+      "size_min": 64,
+      "note": "'SNR2' (u32 0x32524E53, little-endian) at offset 0 of at least 64 bytes, the header size: SN Systems relocatable overlay modules (ps2-web-recomp c628ae8 recomp/snr2.cpp:12,49)"
+    },
+    {
+      "id": "M-VUCAP",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "5043535832565543",
+      "offsets": [0],
+      "size_min": 32,
+      "note": "'PCSX2VUC' at offset 0 of at least 32 bytes, the file header: a VU microprogram capture (ARMSX2 2.8.4 pcsx2/vu_capture.h:27,156-168)"
+    },
+    {
+      "id": "M-RC-GENERATED",
+      "policies": ["repo", "artifact"],
+      "type": "marker_line",
+      "hex": "50533252432d47454e4552415445443a2067616d652d646572697665642c206e6576657220636f6d6d6974",
+      "line_marks": ["+", "-"],
+      "line_prefixes": ["/*", "/**", "/*!", "//", "///", "//!", "#", ";"],
+      "line_suffixes": ["*/"],
+      "utf16": true,
+      "note": "the generated-code marker line that rc-codegen, rc-analyze and every other rc tool write first into each text file they derive from a game (generated C and headers, facts.toml), and rc-codegen repeats at least every 32 lines: the marker text in a comment of its own, anywhere in the first MiB, also as a diff line; lines end at LF, CR or CRLF, and UTF-16 text (a PowerShell 5.1 redirect) is read too"
+    },
+    {
+      "id": "M-RC-MODULE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "52434d4f44554c4531005053325243",
+      "whole_file": true,
+      "note": "'RCMODULE1' NUL 'PS2RC' anywhere in the content: the marker that every generated unit compiles into a section, so every object, library and game module built from generated code (without LTO) carries it; the embedded NUL keeps text from matching"
+    },
+    {
+      "id": "M-RC-MODULE-TEXT",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "50533252432067616d65206d6f64756c653a2067616d652d646572697665642c206e657665722064697374726962757465",
+      "whole_file": true,
+      "note": "the printable text that follows the module marker in its string literal, anywhere in the content: it survives what drops the comment or escapes the NUL (preprocessed .i, assembly .s, LLVM .ll, objects); our sources build it at run time and documents never quote it"
+    },
+    {
+      "id": "M-RC-MODULE-TEXT",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "500053003200520043002000670061006d00650020006d006f00640075006c0065003a002000670061006d0065002d0064006500720069007600650064002c0020006e00650076006500720020006400690073007400720069006200750074006500",
+      "whole_file": true,
+      "note": "the same text in UTF-16LE (a generated file re-saved by a Windows PowerShell 5.1 redirect)"
+    },
+    {
+      "id": "M-LLVM-BITCODE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "4243c0de",
+      "offsets": [0],
+      "note": "LLVM bitcode ('BC' C0 DE): -flto and -emit-llvm objects keep string constants bit-packed, so no marker survives in them; nothing we commit or ship is bitcode"
+    },
+    {
+      "id": "M-LLVM-BITCODE",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "dec0170b",
+      "offsets": [0],
+      "note": "the LLVM bitcode wrapper header (0x0B17C0DE, little-endian), as Apple's toolchain writes LTO objects"
+    },
+    {
+      "id": "M-RC-DATA",
+      "policies": ["repo", "artifact"],
+      "type": "bytes",
+      "hex": "505332524300",
+      "offsets": [0],
+      "size_min": 8,
+      "note": "'PS2RC' NUL at offset 0: the magic of the binary files our tools and runtime write from a game (learned.db, .rctrace traces, .rcsnap snapshots, raw census dumps)"
+    }
+  ],
+  "archive_members": [
+    {
+      "id": "M-SAVESTATE-ZIP",
+      "policies": ["artifact"],
+      "names": ["eememory.bin", "iopmemory.bin", "pcsx2 internal structures.dat"],
+      "note": "PCSX2 save state members (pcsx2/SaveState.cpp:353,560,575)"
+    }
+  ],
+  "containers": [
+    {"kind": "zip", "offset": 0, "hex": ["504b0304", "504b0506"]},
+    {"kind": "gzip", "offset": 0, "hex": ["1f8b"]},
+    {"kind": "bzip2", "offset": 0, "hex": ["425a68"]},
+    {"kind": "xz", "offset": 0, "hex": ["fd377a585a00"]},
+    {"kind": "tar", "offset": 257, "hex": ["7573746172"]},
+    {"kind": "zlib", "offset": 0, "hex": ["7801", "785e", "789c", "78da"], "probe": true},
+    {"kind": "lzma", "names": ["*.lzma"], "offset": 0, "hex": ["5d"], "probe": true}
+  ]
+}

@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The compile flags of a game module: the only copy. Readers:
+#   recomp/CMakeLists.txt         file(STRINGS) at configure time; the tests and rc-codegen get
+#                                 each line as a compile definition (RC_MF_<KEY>), the FPU shim
+#                                 and the xarch build as a CMake list
+#   rc-codegen --print-cflags     x86_64, aarch64 or generic: "module" plus "module-<arch>"
+#   scripts/lib/common.sh         module_flag_line (sed), for the shell test runners (not all
+#                                 of which are in the public source)
+# The test tools.flags_single_source fails when the pair -fno-builtin -fno-strict-aliasing (the
+# core of the "module" line, on one line) appears in any other file under recomp/, scripts/ or
+# tests/. Format: "key: flags" on one line, each key once (CMake and the shell runners stop on a
+# repeated or missing key); "#" comments.
+#
+#   module            every module on every target
+#   module-x86_64     added on x86-64: the SSE4.1 baseline.
+#                     The tests' e2e pipeline leaves it out on purpose, so rc_e2e and rc_fpu_e2e
+#                     run simd128.h's scalar reference; rc_mmi builds every backend
+#   test-warnings     added by every test compile of generated or helper code
+#   test-shared       a shared object for the tiny runner (rc_run, rc-trace-run)
+#   test-link-linux   on Linux: an undefined symbol fails the link
+#   test-link-darwin  on macOS: the same, plus -lSystem, which -nostdlib drops and Xcode's
+#                     linker requires for every dylib ("must link with libSystem.dylib")
+#   test-link-windows on Windows (clang for x86_64-pc-windows-msvc, lld-link): a DLL without the
+#                     C runtime has no entry point; an undefined symbol always fails the link.
+#                     "test-shared" is used there without -fPIC, which clang rejects for that target
+#   vu-module         a VU AOT module (rc-vucodegen's C): freestanding like "module", plus
+#                     "module-<arch>"; its exports are spelled RC_VU1_EXPORT. -fno-math-errno: the
+#                     helpers' __builtin_sqrtf is the sqrt instruction everywhere (the MSVC target
+#                     would otherwise call the C runtime's sqrtf, which is the same correctly
+#                     rounded result)
+#   local             added to both by local translation (rc-build-module, rt-boot --setup):
+#                     no stack protector, so a module imports nothing (macOS links it without
+#                     libSystem, Windows without the C runtime); -nostdlibinc: only clang's own
+#                     headers, never an SDK's or Visual Studio's, so a PC with them and one
+#                     without compile the same thing
+#   ubsan             the tests' UBSan variant: traps (SIGILL or SIGTRAP), no runtime library,
+#                     module only; the pipeline's positive control checks that it traps
+module: -std=c11 -O2 -ffreestanding -fno-builtin -fno-strict-aliasing -ffp-contract=off -fno-fast-math -fvisibility=hidden
+module-x86_64: -msse4.1
+test-warnings: -Wall -Wextra -Werror
+test-shared: -fPIC -shared -nostdlib
+test-link-linux: -Wl,-z,defs
+test-link-darwin: -Wl,-undefined,error -lSystem
+test-link-windows: -Wl,/noentry
+vu-module: -std=c11 -O2 -ffreestanding -fno-strict-aliasing -ffp-contract=off -fno-fast-math -fno-math-errno -fvisibility=hidden
+local: -fno-stack-protector -nostdlibinc
+ubsan: -fsanitize=undefined -fsanitize-trap=undefined

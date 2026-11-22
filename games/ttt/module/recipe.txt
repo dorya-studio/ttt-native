@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The TTT module recipe (local translation): how rc-build-module and rt-boot's setup turn
+# the player's own disc image into the game module and the VU AOT modules. Our analysis only:
+# addresses and lists, no byte of the game. Format: one "key values..." per line, '#' comments
+# (recomp/src/build/modbuild.cpp load_recipe).
+#
+#   disc SERIAL VERSION REGION   the supported disc (SYSTEM.CNF's boot file and VER)
+#   elf PATH SHA256              the boot ELF on the disc and its SHA-256 (any other is refused)
+#   entries-file / overrides-file  rc-codegen's --entries-file and --overrides-file
+#   vuN-image KEY OFF...         a VUN micro image: the ELF file offsets of VIF MPG codes, each
+#                                packet copied in order into a zeroed image (16 KiB VU1, 4 KiB VU0)
+#   vuN-entries KEY PC...        start PCs translated from that image (rc-vucodegen's manifest;
+#                                the images in this order, then the PCs in this order)
+#   vuN-style legacy-vi-compare  rc-vucodegen --legacy-vi-compare (vucodegen.h GenStyle)
+#   expect-id NAME ID            the source identity (MODULE.id) the result must have
+#
+# The VU identities are those of the VU modules of earlier builds (the same on the Mac and on
+# Windows); the game module's changed with the translator's own instruction costs
+# (b3801cdbace58b15 before), so every machine rebuilds it to share one online profile
+# (sim_profile.h). The VU images were found by matching the micro memory dumps of
+# rt-boot --vu1-dump/--vu0-dump against the ELF's MPG packets: every byte is accounted for.
+recipe 1
+name ttt
+disc SCPS-56002 1.01 Korea
+elf SCPS_560.02;1 1a22641fb8eeb603b3015dbe4eee77898e3f0476f54581cf7fcdd09610747ed8
+entries-file entries.txt
+overrides-file overrides.txt
+
+# VU1: one image of 16 packets; the 10 programs of the game's VU1 module.
+vu1-image a 0x1b52a4 0x1b52bc 0x1b53f4 0x1b5494 0x1b5c9c 0x1b6464 0x1b66ac 0x1b690c 0x1b6ab4 0x1b6c7c 0x1b6eac 0x1b769c 0x1b76d4 0x1b7944 0x1b7bfc 0x1b7f6c
+vu1-entries a 0x0020 0x0190 0x0280 0x1900 0x1d10 0x2ad0 0x2b20 0x3200 0x3840 0x3b98
+
+# VU0 micro mode: two images (the second set of uploads over the first leaves image a).
+vu0-image a 0x1b37a4 0x1b39e4 0x1b3e8c 0x1b4244 0x1b8084 0x1b82c4 0x1b8504 0x1b852c
+vu0-entries a 0x0000 0x0250 0x0c30
+vu0-image b 0x1b37a4 0x1b39e4 0x1b3e8c 0x1b4244
+vu0-entries b 0x0000 0x0250 0x0c30
+vu0-style legacy-vi-compare
+
+expect-id module 9b55b314d816f7e6
+expect-id vu1 41c4efc4c6bf2290
+expect-id vu0 ce8d046e582a2fd8

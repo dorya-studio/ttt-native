@@ -1,0 +1,51 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Data guard, first line of defence: refuses a commit that stages a
+# disc image, BIOS, memory card, save state, GS dump, crash dump, secret, archive or a file
+# over 1 MiB, or a game-derived file of the recompiler (the game's executables and modules,
+# generated code, objects and modules built from it, traces, learned databases, game facts).
+# Installed by `git config core.hooksPath scripts/hooks` (the Claude SessionStart
+# hook, and later scripts/dev/setup-dev.sh and setup-dev.ps1). Never bypass it with --no-verify.
+top=$(git rev-parse --show-toplevel) || exit 2
+
+# Python 3.9+ as python3, python or "py -3". The Microsoft Store alias stub fails the probe.
+py=
+for cand in python3 python "py -3"; do
+  # shellcheck disable=SC2086  # "py -3" is a command and an argument
+  if $cand -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; then
+    py=$cand
+    break
+  fi
+done
+if [ -z "$py" ]; then
+  cat >&2 <<'EOF'
+guard: no Python 3.9 or newer was found (tried python3, python, py -3). The commit is
+       refused until Python is installed, because the data guard cannot run without it:
+         Windows:  winget install Python.Python.3.12
+         macOS:    brew install python
+EOF
+  exit 1
+fi
+
+# shellcheck disable=SC2086
+$py -I "$top/tools/guard.py" --policy repo --allowlist "$top/.guard-allowlist" --git-staged
+rc=$?
+
+# A commit that changes the guard itself is also judged by the committed guard (HEAD's guard.py,
+# rules.json and allow-list), so one commit cannot narrow the rules and add a file they refuse.
+if [ -n "$(git diff --cached --name-only -- tools/guard.py tools/guard .guard-allowlist)" ] &&
+  git cat-file -e HEAD:tools/guard.py 2>/dev/null; then
+  t=$(mktemp -d) || exit 2
+  if ! git show HEAD:tools/guard.py > "$t/guard.py" || ! git show HEAD:tools/guard/rules.json > "$t/rules.json"; then
+    rm -rf "$t"
+    exit 2
+  fi
+  git show HEAD:.guard-allowlist > "$t/allowlist" 2>/dev/null || : > "$t/allowlist"
+  echo "guard: this commit changes the guard; checking it with the committed (HEAD) rules too" >&2
+  # shellcheck disable=SC2086
+  $py -I "$t/guard.py" --policy repo --rules "$t/rules.json" --allowlist "$t/allowlist" --git-staged
+  rc_head=$?
+  rm -rf "$t"
+  [ "$rc_head" -le "$rc" ] || rc=$rc_head
+fi
+exit "$rc"

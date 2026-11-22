@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Data guard, second line of defence: scans every blob in the pushed
+# ranges with the same rules as pre-commit (game data and game-derived files of the recompiler),
+# under every path it had, so a commit made with --no-verify, in a clone without hooks,
+# or added and deleted again inside one push is still refused. A new branch is scanned against
+# what the remote has now (git ls-remote), never against possibly stale remote-tracking refs.
+# Git passes the remote name as $1 and the pushed refs on stdin, which the guard reads.
+top=$(git rev-parse --show-toplevel) || exit 2
+
+# Python 3.9+ as python3, python or "py -3". The Microsoft Store alias stub fails the probe.
+py=
+for cand in python3 python "py -3"; do
+  # shellcheck disable=SC2086  # "py -3" is a command and an argument
+  if $cand -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1 </dev/null; then
+    py=$cand
+    break
+  fi
+done
+if [ -z "$py" ]; then
+  cat >&2 <<'EOF'
+guard: no Python 3.9 or newer was found (tried python3, python, py -3). The push is
+       refused until Python is installed, because the data guard cannot run without it:
+         Windows:  winget install Python.Python.3.12
+         macOS:    brew install python
+EOF
+  exit 1
+fi
+
+# shellcheck disable=SC2086
+exec $py -I "$top/tools/guard.py" --policy repo --allowlist "$top/.guard-allowlist" --pre-push "$1"

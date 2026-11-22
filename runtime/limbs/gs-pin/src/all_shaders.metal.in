@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The pin's eight Metal shader files as one translation unit (pcsx2GSMetalShaders order). The
+// build flattens it with the host preprocessor (the Metal toolchain is optional in Xcode 26 and
+// not installed here) and rt_gs_hw compiles the text at run time with newLibraryWithSource.
+#include "@M@/tfx.metal"
+#include "@M@/convert.metal"
+#include "@M@/present.metal"
+#include "@M@/merge.metal"
+#include "@M@/misc.metal"
+#include "@M@/interlace.metal"
+#include "@M@/cas.metal"
+#include "@M@/fxaa.metal"
