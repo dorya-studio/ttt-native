@@ -206,4 +206,83 @@ RT_TEST(stream_interleave_and_rate) {
 	RT_CHECK(s.rms(0) > 1000.0);
 }
 
+// The snapshot copies: an assignment copies the RAM only when its content changed (SnapBytes), and it
+// carries every write, through write_ram() or the writable ram() pointer.
+RT_TEST(snapshot_copies_ram_when_changed) {
+	using rt::spu2::Spu2;
+	Spu2 live;
+	const uint8_t a[4] = {1, 2, 3, 4};
+	live.write_ram(0x100, a);
+	Spu2 snap(live);
+	RT_CHECK(snap.ram()[0x101] == 2);
+	const uint8_t b[2] = {9, 9};
+	live.write_ram(0x100, b);
+	snap = live;
+	RT_CHECK(static_cast<const Spu2 &>(snap).ram()[0x100] == 9);
+	live.ram()[0x200] = 7;  // a write through the pointer
+	snap = live;
+	RT_CHECK(static_cast<const Spu2 &>(snap).ram()[0x200] == 7);
+	Spu2 other(live);  // back: the old content comes back with the assignment
+	live.write_ram(0x100, a);
+	live = other;
+	RT_CHECK(static_cast<const Spu2 &>(live).ram()[0x100] == 9);
+	// The same content (the same number): nothing to copy, the bytes equal.
+	snap = live;
+	RT_CHECK(std::memcmp(static_cast<const Spu2 &>(snap).ram(), static_cast<const Spu2 &>(live).ram(),
+	                     rt::spu2::kRamBytes) == 0);
+	// Diagnostics: a copy holds them, an assignment keeps the target's.
+	rt::spu2::SnapDiag<int> d1, d2;
+	d1.v = 5;
+	rt::spu2::SnapDiag<int> d3(d1);
+	d2 = d1;
+	RT_CHECK(d3.v == 5 && d2.v == 0);
+}
+
+// The split render (rt-boot's host BGM player): the full mix equals the render without a split, sample for
+// sample, and the bus plus the rest sum to it (no clipping here); the state advances the same.
+RT_TEST(render_split_sums) {
+	auto setup = [](Spu2 &s) {
+		std::vector<uint8_t> w(64);
+		block(w.data(), 1, 0, 4);
+		block(w.data() + 16, 2, 1, 0);
+		block(w.data() + 32, 3, 2, 3);
+		s.write_ram(0x5000, w);
+		s.set_voice_attr(1, play_attr(1u << 3, 0x5000, 0x0E00));      // an effect on core 1
+		s.set_voice_attr(0, play_attr(1u << 22 | 1u << 23, 0x5000, 0x0EB3)); // the resident BGM voices
+		s.key_on(1, 1u << 3);
+		s.key_on(0, 1u << 22 | 1u << 23);
+		s.stream_set(kPitch441, 0x2000, 0x1800, 0x400);
+		std::vector<uint8_t> d(0x1000);
+		for (uint32_t b = 0; b < 0x1000; b += 16) block(d.data() + b, uint8_t((b >> 4) & 7), 2, 0, uint8_t((b >> 6) % 5));
+		s.stream_push(d);
+	};
+	Spu2 a, b;
+	setup(a);
+	setup(b);
+	const size_t n = 3000;
+	std::vector<int16_t> oa(2 * n), ob(2 * n), rest(2 * n), bus(2 * n);
+	a.render(oa.data(), n);
+	Spu2::Split sp;
+	sp.rest = rest.data();
+	sp.bus = bus.data();
+	sp.stream = true;
+	sp.voices0 = 1u << 22 | 1u << 23;
+	b.render(ob.data(), n, &sp);
+	RT_CHECK(oa == ob);
+	bool bus_sounds = false, rest_sounds = false;
+	for (size_t i = 0; i < 2 * n; ++i) {
+		RT_CHECK_EQ(int32_t(rest[i]) + int32_t(bus[i]), int32_t(ob[i]));
+		bus_sounds |= bus[i] != 0;
+		rest_sounds |= rest[i] != 0;
+	}
+	RT_CHECK(bus_sounds && rest_sounds);
+	RT_CHECK_EQ(a.stats().stream_frames, b.stats().stream_frames);
+	RT_CHECK_EQ(a.stream_queued(), b.stream_queued());
+	RT_CHECK_EQ(a.voice(0, 22).nax, b.voice(0, 22).nax);
+	// The stream's parameters read back as set.
+	RT_CHECK_EQ(b.stream_params().vol_l, int16_t(0x2000));
+	RT_CHECK_EQ(b.stream_params().vol_r, int16_t(0x1800));
+	RT_CHECK(!b.stream_params().mono);
+}
+
 RT_TEST_MAIN()

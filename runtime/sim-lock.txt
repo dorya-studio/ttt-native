@@ -15,7 +15,7 @@ gif fda1437de46ccca9 runtime/gif/
 time 118a31a35119791c runtime/time/
 vif deff32c584486a06 runtime/vif/
 kernel df769b3c1bc350da runtime/kernel/
-host 2da766801eeed66b runtime/host/src/ runtime/host/include/ !runtime/host/include/rt_host/sim_version.h runtime/host/CMakeLists.txt runtime/CMakeLists.txt
+host 2e3054cea7480a69 runtime/host/src/ runtime/host/include/ !runtime/host/include/rt_host/sim_version.h runtime/host/CMakeLists.txt runtime/CMakeLists.txt
 cdvd 6965d44291bc763f runtime/cdvd/
 sif 795eca2d25ab5b27 runtime/sif/
 vu ea29ffbb5010ca0b runtime/vu/
@@ -23,9 +23,9 @@ pad 4c375d273a661695 runtime/pad/
 mc 752061bd31d6519c runtime/mc/
 ipu e8899ac124233a3e runtime/ipu/
 iop 42b5ba50efa7e505 runtime/iop/
-rspu2 3240b76b29a2af32 runtime/rspu2/
-spu2 3f1fc6044d6c625a runtime/limbs/spu2/
+rspu2 01326d82c7762f44 runtime/rspu2/
+spu2 cb1edbd17a018dc8 runtime/limbs/spu2/
 softgs c21fa9c36c18b481 runtime/limbs/gs/
 native c51b7641c7940d02 runtime/native/ runtime/host/tools/native_chars.cpp runtime/host/tools/native_chars.h runtime/host/tools/native_stage.cpp runtime/host/tools/native_stage.h runtime/host/tools/native_vu1x.cpp runtime/host/tools/native_vu1x.h runtime/host/tools/native_hud.cpp runtime/host/tools/native_hud.h
-boot 2290824c23c13b0d runtime/host/tools/sim_skip.h runtime/host/tools/online_play.h runtime/host/tools/direct_select.h runtime/host/tools/turn_steps.h runtime/host/tools/combo_window.h runtime/host/tools/unlock_all.h runtime/host/tools/fight_input_early.h runtime/host/tools/cover_bot.h
+boot a1ec2019ab103528 runtime/host/tools/sim_skip.h runtime/host/tools/online_play.h runtime/host/tools/direct_select.h runtime/host/tools/turn_steps.h runtime/host/tools/combo_window.h runtime/host/tools/unlock_all.h runtime/host/tools/fight_input_early.h runtime/host/tools/cover_bot.h
 hash 57a4cc1c076d9a90 runtime/host/tools/state_hash.h

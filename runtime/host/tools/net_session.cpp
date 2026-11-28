@@ -36,7 +36,7 @@ namespace {
 
 constexpr uint8_t kVersion = 2;  // 2 (O3d): the start points in HELLO/HELLO_ACK, the pause frame in INPUT
 enum Type : uint8_t { kHello = 1, kHelloAck = 2, kInput = 3, kQuitMsg = 6 };
-constexpr uint8_t kExtMagic = 'E', kExtVersion = 5;  // O3e: the HELLO / HELLO_ACK extension block (2: O3f, 3: O5c, 4: O5d, 5: O5g)
+constexpr uint8_t kExtMagic = 'E', kExtVersion = 6;  // O3e: the HELLO / HELLO_ACK extension block (2: O3f, 3: O5c, 4: O5d, 5: O5g, 6: rounds)
 constexpr uint8_t kExtVersionMin = 1;                // O3e's builds send version 1
 constexpr size_t kHeader = 12;
 constexpr size_t kMaxInputs = 64;
@@ -254,6 +254,7 @@ bool Session::start(const Config& cfg, std::string* err) {
 	delay_ = lock_delay_ = rb_delay_ = std::clamp(cfg.delay, 1, 8);
 	rollback_ = cap_ = 0;
 	adjust_ = Config::kDelayFixed;
+	rounds_ = 0;
 	al_ = rb::Afford{};
 	al_.old = al_.now = std::clamp(cfg.rollback, 0, rb::kMaxWindow);
 	ap_ = rb::Afford{};
@@ -441,11 +442,13 @@ std::vector<uint8_t> Session::hello(uint8_t type) const {
 		w.u8(uint8_t(rollback_));  // O5c (version 3): the session's rollback window
 		w.u8(uint8_t(cap_));       // O5g (version 5): the session's cap
 		w.u8(uint8_t(adjust_ + 16));  // O5g: the delay mode (auto's adjustment + 16; fixed: kDelayFixed + 16)
+		w.u8(uint8_t(rounds_));       // version 6: the session's rounds to win (0: the game's own)
 	} else {
 		w.u8(uint8_t((cfg_.cpu_local ? 1 : 0) | (cfg_.view_turned ? 2 : 0)));
 		w.u16(uint16_t(int16_t(cfg_.cpu_level)));
 		w.u8(uint8_t(std::clamp(cfg_.rollback, 0, rb::kMaxWindow)));  // O5c: the window this side offers
 		w.u8(uint8_t(my_cap()));                                        // O5g: the most it allows
+		w.u8(uint8_t(std::clamp(cfg_.rounds, 0, 5)));                   // version 6: the room's rounds as known here
 	}
 	return w.b;
 }
@@ -752,7 +755,7 @@ void Session::on_packet(const uint8_t* p, size_t n, const void* from, uint32_t f
 		// O3e: the extension block (absent from older builds).
 		bool ext = false;
 		uint8_t ext_flags = 0, ext_version = 0;
-		int ext_level = -1, ext_rollback = 0, ext_cap = -1, ext_adjust = Config::kDelayFixed;
+		int ext_level = -1, ext_rollback = 0, ext_cap = -1, ext_adjust = Config::kDelayFixed, ext_rounds = 0;
 		if (r.at + 5 <= r.n && r.p[r.at] == kExtMagic && r.p[r.at + 1] >= kExtVersionMin) {
 			ext_version = r.p[r.at + 1];
 			r.at += 2;
@@ -762,6 +765,8 @@ void Session::on_packet(const uint8_t* p, size_t n, const void* from, uint32_t f
 			if (ext_version >= 3 && r.at < r.n) ext_rollback = std::clamp(int(r.u8()), 0, rb::kMaxWindow);  // O5c
 			if (ext_version >= 5 && r.at < r.n) ext_cap = std::clamp(int(r.u8()), 0, rb::kMaxWindow);       // O5g
 			if (type == kHelloAck && ext_version >= 5 && r.at < r.n) ext_adjust = int(r.u8()) - 16;         // O5g
+			if (ext_version >= 6 && r.at < r.n) ext_rounds = int(r.u8());                                   // rounds
+			if (ext_rounds < 0 || ext_rounds > 5) ext_rounds = 0;
 		}
 		if (type == kHello && cfg_.host) {
 			if (connected_ && !from_peer()) return;  // a second joiner: ignored
@@ -779,6 +784,11 @@ void Session::on_packet(const uint8_t* p, size_t n, const void* from, uint32_t f
 					// O3e: an older joiner would not set the CPU flag: the games would go apart.
 					refused_ = true;
 					refuse_why_ = "the joiner's rt-boot is older than O3e and cannot play against the CPU player";
+				} else if (cfg_.rounds > 0 && ext_rounds > 0 && ext_rounds != cfg_.rounds) {
+					// Both know the room's match length and it differs (never between two clients of one room).
+					refused_ = true;
+					refuse_why_ = "the joiner expects another match length (rounds to win " + std::to_string(ext_rounds) +
+					              ", this room " + std::to_string(cfg_.rounds) + ")";
 				} else {
 					cpu_mask_ = uint8_t((cfg_.cpu_local ? 1 : 0) | ((ext && (ext_flags & 1)) ? 2 : 0));
 					// O3f: only a version 2 joiner applies the turned sidesteps.
@@ -795,6 +805,9 @@ void Session::on_packet(const uint8_t* p, size_t n, const void* from, uint32_t f
 					cap_ = ext_version >= 5 ? std::min(my_cap(), std::max(ext_cap, 0)) : rollback_;
 					ap_.old = ap_.now = ext_rollback;
 					adjust_ = ext_version >= 5 ? cfg_.delay_adjust : Config::kDelayFixed;
+					// The match length is the host's (the room's); a joiner older than version 6 leaves the
+					// game's own setting alone, so this side does too.
+					rounds_ = ext_version >= 6 ? std::clamp(cfg_.rounds, 0, 5) : 0;
 					session_ = cfg_.session_key ? cfg_.session_key
 					                            : uint32_t(std::rand()) ^ (uint32_t(now_us32()) << 8) ^ 0x51u;
 					// O3d: the latest start point both offer with the same state hash (a joiner of
@@ -824,8 +837,8 @@ void Session::on_packet(const uint8_t* p, size_t n, const void* from, uint32_t f
 			peer_build_ = bid;
 			if (refused) {
 				refused_ = true;
-				refuse_why_ = "the host refused: the simulation profiles differ, or the host plays a CPU match (needs O3e "
-				              "or later on both sides)";
+				refuse_why_ = "the host refused: the simulation profiles differ, the host plays a CPU match (needs O3e "
+				              "or later on both sides), or the room's match length differs";
 			} else if (cfg_.cpu_local && !ext) {
 				// O3e: an older host would not set the CPU flag.
 				refused_ = true;
@@ -849,6 +862,7 @@ void Session::on_packet(const uint8_t* p, size_t n, const void* from, uint32_t f
 				cap_ = ext_version >= 5 ? std::min(my_cap(), std::max(ext_cap, 0)) : rollback_;
 				ap_.old = ap_.now = rollback_;
 				adjust_ = ext_version >= 5 ? ext_adjust : Config::kDelayFixed;
+				rounds_ = ext_version >= 6 ? ext_rounds : 0;  // the host's (an older host: the game's own)
 				base_ = offered.empty() ? 1 : std::max<uint64_t>(1, offered[0].frame);
 				base_hash_ = offered.empty() ? 0 : offered[0].hash;
 				prefill();

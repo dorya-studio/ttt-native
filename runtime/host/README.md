@@ -453,8 +453,8 @@ With `--window` (SoftGs or Metal) the guest's VBLANKs are paced to real time, 60
 
 | Clock (`--pace`) | When | Rule |
 |---|---|---|
-| display (default with `--gs metal` and `--gs d3d11`) | a paced window presenting on the refresh (`--gs-vsync 1`); `--pace display`; a display at a whole multiple of about 60 Hz (60, 120, 240 Hz: one VBLANK per 1, 2, 4 refreshes), else (75, 144, 165 Hz) the locked clock with a line saying so | `DisplayPacer`: VBLANKs at the display's period (a CVDisplayLink, `display_clock.cpp`; Windows: the compositor's `DwmGetCompositionTimingInfo`; else the presented times), each at the phase between two refreshes that reaches the display soonest, learned from the frames' records (`rt-boot latency` below). No catch-up burst after a slow stretch. The audio runs at the display's rate: a chunk is stretched or squeezed by one sample frame while the queue is a VBLANK off its lead |
-| locked (default otherwise) | live audio plays (`--window` without `--no-audio`, a device opened) | the host clock's timeline (below), moved each VBLANK by 2 % of the audio queue's lead over its target (4 VBLANKs of samples, 3203 frames, about 67 ms; averaged over about 64 VBLANKs), at most 0.1 ms per VBLANK (0.6 % of the rate): VBLANKs come at an even 16.68 ms and follow the device's clock over seconds. A queue that ran dry (below a quarter of the target: a load, a slow stretch) is topped up with silence to the target |
+| display (default with `--gs metal` and `--gs d3d11`) | a paced window presenting on the refresh (`--gs-vsync 1`); `--pace display`; a display at a whole multiple of about 60 Hz (60, 120, 240 Hz: one VBLANK per 1, 2, 4 refreshes), else (75, 144, 165 Hz) the locked clock with a line saying so | `DisplayPacer`: VBLANKs at the display's period (a CVDisplayLink, `display_clock.cpp`; Windows: the compositor's `DwmGetCompositionTimingInfo`; else the presented times), each at the phase between two refreshes that reaches the display soonest, learned from the frames' records (`rt-boot latency` below). No catch-up burst after a slow stretch. The audio runs at the display's rate: a chunk is stretched or squeezed by one sample frame while the queue is a VBLANK off its lead (by up to 8 while the host plays the music: "rt-boot sound" below) |
+| locked (default otherwise) | live audio plays (`--window` without `--no-audio`, a device opened) | the host clock's timeline (below), moved each VBLANK by 2 % of the audio queue's lead over its target (4 VBLANKs of samples, 3203 frames, about 67 ms; averaged over about 64 VBLANKs), at most 0.1 ms per VBLANK (0.6 % of the rate): VBLANKs come at an even 16.68 ms and follow the device's clock over seconds. A queue that ran dry (below a quarter of the target: a load, a slow stretch) is topped up with silence to the target (faded at both ends; half the target while the host plays the music) |
 | audio | `--pace audio` with live audio (the earlier pacing) | the queue is the guest's lead: above the target the guest sleeps until it is down to that (at most 50 ms per VBLANK). The device takes its samples in 1024-frame buffers (21.3 ms), so the queue is a saw tooth and the VBLANKs come in bursts |
 | host clock | no live audio, or `--pace host` | VBLANK n is due at base + n / 59.94 s; ahead, the guest sleeps until it; behind by more than 0.1 s, the timeline restarts at now (no burst afterwards) |
 
@@ -477,7 +477,7 @@ made the table.
 Behind real time (the fight on VU1, about 11 VBLANK/s) neither clock waits. With `--title-stats`
 the window title shows VBLANK/s and guest frames/s (VBLANKs at which the game wrote DISPFB, over
 half-second windows); without it the title is "TTT-Native". The report adds `pacing on|off clock locked|audio|host waits N sleep_s S resyncs N lead_ms L` (the
-locked clock's mean lead) and `audio_device dropped_frames N padded_frames N`.
+locked clock's mean lead) and `audio_device dropped_frames N padded_frames N underruns N dry_frames N pads N fades_in N`.
 `tests` `rt_boot.pacer.*` check the arithmetic on a synthetic clock (the display pacer against a model of
 the latch and the queue).
 
@@ -505,6 +505,53 @@ off nor holds but presents with that sync interval (`RT_BOOT_SYNC_INTERVAL=N` ov
 `present intervals N median_ms .. p5_ms .. p95_ms .. mean_abs_dev_ms .. off_2ms N held N never_shown N
 of N` (the intervals between consecutive shown frames against 16.683 ms) on both platforms. A
 disconnected session (no display) has no frame statistics: the times are then all unknown.
+
+### rt-boot sound: the device mix and the host's BGM player (`--bgm-host`; `runtime/host/tools/bgm_host.h`)
+
+The SPU2 limb renders once a VBLANK on the guest thread (`--wav` writes that, the guest's whole mix).
+The audio device (SDL2 on macOS and Windows) pulls from `AudioMix`, a ring the guest thread fills: a
+ring that runs dry (a load, a stall, a wait for the peer) fades its last sample out over about 2 ms
+instead of stepping to silence, the samples after a gap fade in over 2 ms, and the silence that
+rebuilds the lead (the queue under a quarter of its 4-VBLANK target) fades the queued tail out first.
+The report's `audio_device` line counts `underruns` (the ring ran dry), `dry_frames`, `pads` and
+`fades_in`.
+
+`--bgm-host on|off|auto` (default `auto`: on for the tracks that start while an online session runs,
+`--net-host`/`--net-join` or a lobby match; off in single play) plays the background music from a host-side copy of the RSPU2DRV BGM player
+(docs/dev/research/2026-11-28-bgm-host.md):
+
+- It follows the guest's player (`rt_rspu2::Driver::bgm_view()`, read only) at **confirmed** frames only
+  (a rollback session's `verified()`; without rollback every frame), so a re-run frame or a wrong
+  prediction never moves it. A track whose start the host saw while it was on is the host's to play:
+  type 1 (streamed from `TEKKEN.BIN`: the fights) is read by a worker thread from the `--iso` image
+  itself (D100: nothing of the game is shipped), type 2 (resident in SPU2 RAM: menus, character select)
+  is copied from the guest limb's RAM at its start; both play on the host's own SPU2 limb (the same
+  decoder, the same 44.1 kHz resampling and volumes) at the device's clock. Types 3 and 4 (the staff
+  roll, movie audio) stay in the guest's mix.
+- The guest limb runs exactly as before; its render only splits the output (`Spu2::render` with a
+  `Split`: the stream and voices 22/23 of core 0 apart, the full mix unchanged), and the device gets
+  the rest plus the host's music. Nothing new is read by the guest: the simulation, the snapshots,
+  `--logic-hash`, `--state-hash` and `--wav` are the same with it on and off, and it is not in the
+  simulation profile (peers with it on and off play each other).
+- Rules: a new start in the guest starts the host's track (a cue waits for its release); a stop by
+  command fades the host's out over 5 ms; a track that ran to its end (not looping) plays the host's
+  copy to its end; the volume (fades, the pause overlay's half volume, stereo/mono) follows per
+  confirmed frame. The host's position is never moved to the guest's: during a stall the music goes
+  on, so it runs ahead of the picture by the stalls' sum within a track (reset by the next track).
+- While the host plays the music the device's part of the guest mix is effects and voices only, so
+  its lead comes back faster after a stall: `--pace display` stretches a chunk by up to 8 frames a
+  VBLANK (1 %) once the queue is 400 frames off its lead (without the host's music: one frame while
+  800 off, as before), and the silence that rebuilds a dry ring is half the lead.
+
+`--wav-device FILE` writes what the device gets: with a live device from its callback; headless with
+`--realtime` from a 48 kHz clock thread that pulls the ring as a device would; headless without it the
+host's music is mixed in step with the guest (for comparisons with `--wav`: the two differ only where
+a part clips). The report's `bgm-host` line gives the host player's starts, stops, natural ends,
+sectors read, loops and underrun frames. Measurement aids: `RT_DBG_AUDIO_LOG=FILE` writes a line a
+VBLANK (the device queue, the ring's dry runs and pads, the host's and the guest's track positions
+in stream frames and their difference in ms); `RT_DBG_STALL=EVERY:MS[:FROM]` makes the guest thread
+wait MS ms every EVERY VBLANKs from VBLANK FROM on, as a wait for a late peer does (the simulation is
+unchanged).
 
 ### rt-boot input (`--window`; `runtime/host/tools/pc_input.h`)
 
@@ -783,6 +830,23 @@ callback).
   switches full screen in every window; in the lobby `online.ini`'s `fullscreen=` follows it, and
   single play starts as that setting says unless `RT_BOOT_FULLSCREEN` is set. `--lobby-shots DIR` writes a PNG of each
   screen; `--online-bot SPEC` plays this side's pad from the scene (checks).
+- **The match length** (`online_play.h` `RoundRule`, `lobby.h`, `net_session.h`): a room is **best of 5
+  (first to 3 round wins)** by default or best of 3 (first to 2); the creator changes it in the room
+  while alone (the Rounds item, ↑ ↓; online.ini `rounds=3|2`), like the input delay, and it is fixed once
+  the opponent is in. The room list and the room show it. The broker carries it in optional trailing
+  fields (`runtime/net/PROTOCOL.md`, still protocol 1); the session's extension block 6 gives the host's
+  value to the joiner (a joiner that knows another value is refused at HELLO). Both simulations write it
+  at the same VBLANK hooks as the VS rules: the options' rounds word u16 `0x5f245a` (rounds to win - 1)
+  at VS character select and the session byte `0x4442b6` in the match flow's substates 1-4, from which
+  the fight's set-up `0x36e220` takes the rounds to win `0x5f2470` (the HUD's round marks and the match's
+  end follow). No start point or snapshot holds it (the VS-select file, the direct way's VBLANK 240 and the
+  rematches' select snapshot are all before the select's first hook), and the simulation profile is
+  unchanged. With an older peer (block 5) the session's value is 0 and neither side writes it: the game's
+  own setting (from the boot's option byte `0x442726`; online there is no memory card, so it is always
+  first to 2, best of 3: a cover-bot run without `rounds=` ends 2-0), as before; with an older broker the room list
+  shows `-` and the joiner learns the value at HELLO_ACK. `--net-rounds N` sets it for `--net-host`,
+  `--net-join` and `--net-broker`; `--cover-bot ...,rounds=N` offline. stdout: `net rounds N`, `online
+  rounds vblank V: rounds to win N (the game's own M)` and `round wins vblank V: P1 a P2 b (to win N)`.
 - **Rollback** (`rollback.h`, `net_session.h`, `logic_hash.h`):
   online (`--lobby`, `--net-host`/`--net-join`/`--net-broker`, `--make-vs-snapshot`) the render
   phase's model is on by default (`--render-model 2000000:4200000`; `--render-model off` gives the

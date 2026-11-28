@@ -201,6 +201,19 @@ public:
 	int bgm_track() const { return bgm_.active ? bgm_.track : -1; }
 	int bgm_type() const { return bgm_.active ? static_cast<int>(bgm_.type) : 0; }
 	bool movie_audio() const { return movie_audio_; }
+	// The BGM player as a host-side copy follows it (rt-boot --bgm-host): read-only, nothing changes.
+	struct BgmView {
+		uint64_t epoch = 0;          // tracks started so far (stats().bgm_starts): a new number, a new start
+		int track = -1;
+		uint32_t type = 0;           // the row's type (1 disc, 2 SPU2 RAM, 3 EE RAM); 0 none
+		bool active = false, held = false, movie = false, stereo = true;
+		bool loop = false;           // the row loops (else the track ends after its last sector)
+		// Type 1: the track's sectors on the image (absolute LSNs): the first, how many, where a loop goes
+		// back to and how many it plays from there. left: the sectors the player has not read yet.
+		uint32_t first_lsn = 0, sectors = 0, loop_lsn = 0, loop_sectors = 0, left = 0;
+		int16_t vol = 0;             // the level the player sets (master * row * fade >> 14, at most 0x3fff)
+	};
+	BgmView bgm_view() const;
 
 	// The server function: buf holds ssize bytes of request. Returns the result word; the
 	// reply (word 0 = result, or the 0x40 bytes of a 0x6xxx answer) is in reply().
@@ -235,11 +248,11 @@ public:
 	// The driver's movie table (kMovieTableAddr) as read from the disc: audio bytes per id.
 	uint32_t movie_audio_len(uint32_t id) const { return id < kMovieRows ? movie_audio_len_[id] : 0; }
 	const StreamRow &stream_row(uint32_t i) const { return rows_[i < kStreamRows ? i : 0]; }
-	const std::vector<ByteOp> &bytecode() const { return ops_; }
-	const std::vector<LogEntry> &log() const { return log_; }
+	const std::vector<ByteOp> &bytecode() const { return ops_.v; }
+	const std::vector<LogEntry> &log() const { return log_.v; }
 	uint64_t count(uint32_t fno) const;
 	const Stats &stats() const { return stats_; }
-	const std::vector<uint8_t> &spu_ram() const { return spu_; }
+	const std::vector<uint8_t> &spu_ram() const { return spu_.vec(); }
 
 private:
 	struct Read {
@@ -295,7 +308,7 @@ private:
 	ReadFn read_fn_;
 	std::vector<uint8_t> staging_;
 	rt::cdvd::Drive drive_;
-	std::vector<uint8_t> spu_;
+	rt::spu2::SnapBytes spu_;  // (SPU2 RAM as the driver wrote it)
 	std::array<uint8_t, kReplyBytes6> reply_{};
 	Read rd_;
 	bool auto_tick_ = true, abort_ = false, inited_ = false, voices_idle_ = false, bgm_ready_status_ = false;
@@ -306,9 +319,9 @@ private:
 	bool cued_ = false;  // the last '@' had bit 7 and nothing started or stopped it since
 	int32_t last_ = 0;
 	std::array<StreamRow, kStreamRows> rows_{};
-	std::vector<ByteOp> ops_;
-	std::vector<LogEntry> log_;
-	std::map<uint32_t, uint64_t> counts_;
+	rt::spu2::SnapDiag<std::vector<ByteOp>> ops_;
+	rt::spu2::SnapDiag<std::vector<LogEntry>> log_;
+	rt::spu2::SnapDiag<std::map<uint32_t, uint64_t>> counts_;
 	Stats stats_;
 };
 

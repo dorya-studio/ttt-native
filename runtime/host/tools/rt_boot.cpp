@@ -45,6 +45,7 @@
 #include "rt_os/os.h"
 #include "rt_rspu2/rspu2.h"
 #include "asset_track.h"
+#include "bgm_host.h"
 #include "rt_spu2/spu2.h"
 #include "rt_pad/pad.h"
 #include "gs_census.h"
@@ -220,6 +221,14 @@ void usage() {
 	             "                    select up down left right cross circle square triangle l1 r1 l2 r2\n"
 	             "  --wav FILE        write the SPU2 limb's output (48 kHz stereo, 16-bit) as a WAV file;\n"
 	             "                    with --window the sound also plays live (SDL2 audio)\n"
+	             "  --bgm-host MODE   the background music from the host's own player: on, off or auto (the\n"
+	             "                    default: on in an online session). It follows the game's BGM player at\n"
+	             "                    confirmed frames and reads the tracks from the --iso image itself, so the\n"
+	             "                    music goes on while the game waits for the peer or re-runs frames; the\n"
+	             "                    simulation, the hashes and --wav do not change (runtime/host/README.md)\n"
+	             "  --wav-device FILE write what the audio device gets (with --bgm-host: the guest's sound\n"
+	             "                    without its BGM plus the host's music); headless it is mixed once a VBLANK,\n"
+	             "                    or with --realtime by a 48 kHz clock thread as a device would\n"
 	             "  --no-audio        do not run the SPU2 limb (the RSPU2DRV HLE only logs sound commands)\n"
 	             "  --trace-sound     print the RSPU2DRV sound byte-code (0x7f0f) and the stream/BGM state\n"
 	             "                    whenever it changes, with the VBLANK\n"
@@ -429,6 +438,9 @@ void usage() {
 	             "                    every change rolls back (force: every prediction is wrong, a rollback of LAG + 1\n"
 	             "                    frames every frame); --logic-hash/--state-hash/--record write confirmed frames\n"
 	             "  --net-sim SPEC    simulate a network on what this side sends: delay=MS,jitter=MS,loss=PCT\n"
+	             "  --net-rounds N    the match length, rounds to win (1-5; online_play.h RoundRule): the host's value is\n"
+	             "                    the session's (--net-host/--net-join/--net-broker; --lobby: the room's, online.ini\n"
+	             "                    rounds=, default 3); without it, or with an older peer, the game's own setting\n"
 	             "  --net-name NAME   the nickname shown to the peer\n"
 	             "  --net-hash-every N  exchange the state hash every N VBLANKs (default 1)\n"
 	             "  --net-hash-slices N  each exchanged hash covers the clock, the registers and 1/N of the memory\n"
@@ -488,8 +500,9 @@ void usage() {
 	             "  --cover-bot SPEC  (O5d checks, cover_bot.h) offline: the boot to VS select, then both pads walk the\n"
 	             "                    select grid's characters (four picks a match, the costume buttons cycling), each\n"
 	             "                    match on the next stage row (0-19), both fighters the CPU AI; the run ends at the\n"
-	             "                    select after the last match; SPEC: matches=N,stage=R,level=L:S,offset=K,health=H (with\n"
-	             "                    --replay of its --record only its guest writes)\n"
+	             "                    select after the last match; SPEC: matches=N,stage=R,level=L:S,offset=K,health=H,\n"
+	             "                    rounds=W (rounds to win, 1-5; default the game's own) (with --replay of its\n"
+	             "                    --record only its guest writes)\n"
 	             "  --online-bot SPEC (checks) this side's pad from the scene: picks characters (a different pair each\n"
 	             "                    match), P1 attacks in the fight; SPEC: matches=N (leave at the select after\n"
 	             "                    N matches; 0: never),leaver=1|2,steps=1 (P2 taps up and down in the fight)\n"
@@ -1551,6 +1564,7 @@ int main(int argc, char** argv) {
 	std::string cap_dir, cap0_dir;
 	std::string vu_tier;  // empty: c, or a with --hash-vsyncs (the behaviour check)
 	std::string wav_path;
+	std::string bgm_host_mode = "auto", wav_dev_path;  // --bgm-host, --wav-device
 	std::string trace_voices_path;  // --trace-voices FILE
 	struct Press { uint16_t mask; uint64_t at, dur; };
 	std::vector<Press> presses;
@@ -1850,6 +1864,14 @@ int main(int argc, char** argv) {
 			                 std::strtoull(v.c_str() + at + 1, nullptr, 0)});
 		}
 		else if (a == "--wav") wav_path = next();
+		else if (a == "--wav-device") wav_dev_path = next();
+		else if (a == "--bgm-host") {
+			bgm_host_mode = next();
+			if (bgm_host_mode != "on" && bgm_host_mode != "off" && bgm_host_mode != "auto") {
+				std::fprintf(stderr, "rt-boot: --bgm-host: on, off or auto\n");
+				return 2;
+			}
+		}
 		else if (a == "--trace-voices") trace_voices_path = next();
 		else if (a == "--no-audio") audio = false;
 		else if (a == "--trace-sound") trace_sound = true;
@@ -2044,6 +2066,14 @@ int main(int argc, char** argv) {
 			}
 		}
 		else if (a == "--net-name") net_cfg.nickname = next();
+		else if (a == "--net-rounds") {
+			const std::string v = next();
+			net_cfg.rounds = std::atoi(v.c_str());
+			if (net_cfg.rounds < rt::boot::online::RoundRule::kMin || net_cfg.rounds > rt::boot::online::RoundRule::kMax) {
+				std::fprintf(stderr, "rt-boot: --net-rounds %s: want 1-5\n", v.c_str());
+				return 2;
+			}
+		}
 		else if (a == "--net-hash-every") net_hash_every = std::max<uint64_t>(1, std::strtoull(next().c_str(), nullptr, 0));
 		else if (a == "--net-hash-slices") net_hash_slices = uint32_t(std::max(1, std::atoi(next().c_str())));
 		else if (a == "--net-desync") net_desync_stop = next() != "log";
@@ -2804,10 +2834,38 @@ int main(int argc, char** argv) {
 		}
 		std::fprintf(tvf, "vblank\tvoice\tstatus\tssa\tvol_l\tvol_r\tenvx\n");
 	}
+	// --bgm-host (bgm_host.h): the host's BGM player, created once the disc image is open (below); the
+	// device's mix (the guest's ring plus that music) with a live device or --wav-device.
+	std::unique_ptr<rt::boot::BgmHost> bgm;
+	std::unique_ptr<rt::boot::AudioMix> amix;
+	WavOut wav_dev;
+	if (!wav_dev_path.empty() && !wav_dev.open(wav_dev_path)) {
+		std::fprintf(stderr, "rt-boot: cannot write %s\n", wav_dev_path.c_str());
+		return 2;
+	}
+	// The session's state, filled in once it exists (below): on in an online session (auto), and the frames
+	// whose sound state is final (the confirmed ones; without rollback every frame).
+	std::function<bool()> bgm_enabled = [] { return false; };
+	std::function<uint64_t(uint64_t)> bgm_final = [](uint64_t vb) { return vb + 1; };
+	std::map<uint64_t, rt::boot::BgmState> bgm_pending;  // the frames not confirmed yet, by VBLANK
+	uint64_t bgm_epoch_seen = ~uint64_t(0), bgm_guest_f0 = 0;
+	bool bgm_epoch_own = false, bgm_stream_own = false, bgm_voices_own = false;
+	std::vector<int16_t> rbuf, hbuf;  // the guest's mix without the followed BGM; the host's music (headless)
+	// RT_DBG_AUDIO_LOG=FILE (measurement): a line a VBLANK: the device queue, the ring's dry runs, the host
+	// player's position against the guest's.
+	std::FILE* const audio_log = [] {
+		const char* p = std::getenv("RT_DBG_AUDIO_LOG");
+		std::FILE* f = p && *p ? std::fopen(p, "w") : nullptr;
+		if (f)
+			std::fprintf(f, "# vblank wall_s queued ring_underruns ring_dry_frames pads host_epoch host_pos guest_pos "
+			                "drift_ms host_underruns out\n");
+		return f;
+	}();
+	const auto audio_t0 = std::chrono::steady_clock::now();
 #if RT_BOOT_WINDOW
 	SDL_AudioDeviceID adev = 0;
-	uint64_t audio_dropped = 0, audio_padded = 0, audio_stretched = 0;
 #endif
+	uint64_t audio_dropped = 0, audio_padded = 0, audio_stretched = 0;
 	// out: false in a rollback's re-run frame: the limb renders (its state goes on), nothing is heard
 	auto audio_vblank = [&](uint64_t vb, bool out) {
 		if (!audio || !spup) return;
@@ -2850,6 +2908,39 @@ int main(int argc, char** argv) {
 				std::fprintf(tvf, "%llu\t%u\t%u\t0x%x\t%d\t%d\t%d\n", (unsigned long long)vb, v, ks, vc.ssa, vc.vol_l,
 				             vc.vol_r, vc.env.value);
 			}
+		// --bgm-host: this VBLANK's BGM state (read only), kept until its frame is confirmed; the host's player
+		// follows the confirmed ones in order. Which part of the guest's mix the device leaves out (the
+		// stream, voices 22/23) follows the guest's own timeline: a track the host plays is never heard twice.
+		if (bgm) {
+			rt::boot::BgmState bs;
+			bs.vb = vb;
+			bs.v = spup->bgm_view();
+			if (bs.v.epoch != bgm_epoch_seen) {  // (a track starts: the host plays it if it is on now)
+				bgm_epoch_seen = bs.v.epoch;
+				bgm_epoch_own = bgm_enabled();
+				bgm_guest_f0 = spu2.stats().stream_frames;
+			}
+			bs.own = bgm_epoch_own && (bs.v.type == 1 || bs.v.type == 2);
+			for (uint32_t k = 0; k < 2; ++k) {
+				const rt::spu2::Voice& gv = spu2.voice(0, 22 + k);
+				bs.voice[k] = {gv.ssa, gv.pitch, gv.env.r1, gv.env.r2, gv.vol_l, gv.vol_r};
+			}
+			if (bs.v.movie) {
+				bgm_stream_own = false;
+			} else if (bs.v.active) {
+				bgm_stream_own = bs.own && bs.v.type == 1;
+				bgm_voices_own = bs.own && bs.v.type == 2;
+			}
+			// (frames after this one are of a timeline left behind: a rollback's re-run puts them again, a
+			// snapshot load never)
+			bgm_pending.erase(bgm_pending.upper_bound(vb), bgm_pending.end());
+			bgm_pending[vb] = bs;
+			const uint64_t fin = bgm_final(vb);
+			while (!bgm_pending.empty() && bgm_pending.begin()->first < fin) {
+				bgm->follow(bgm_pending.begin()->second, static_cast<const rt::spu2::Spu2&>(spu2).ram());
+				bgm_pending.erase(bgm_pending.begin());
+			}
+		}
 		const uint64_t due = vb * rt::spu2::kRate * 1001u / 60000u;
 		if (due <= audio_frames) return;
 		const size_t n = size_t(due - audio_frames);
@@ -2859,64 +2950,158 @@ int main(int argc, char** argv) {
 		}
 		abuf.resize(2 * n);
 		const auto ar0 = std::chrono::steady_clock::now();
-		spu2.render(abuf.data(), n);
+		if (bgm) {
+			rbuf.resize(2 * n);
+			rt::spu2::Spu2::Split sp;
+			sp.rest = rbuf.data();
+			sp.stream = bgm_stream_own;
+			sp.voices0 = bgm_voices_own ? rt::rspu2::kBgmVoices : 0u;
+			spu2.render(abuf.data(), n, &sp);
+		} else {
+			spu2.render(abuf.data(), n);
+		}
 		audio_render_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - ar0).count();
 		audio_frames = due;
+		if (audio_log) {
+			const rt::boot::AudioMix::Stats ms = amix ? amix->stats() : rt::boot::AudioMix::Stats{};
+			const uint64_t hpos = bgm ? bgm->position() : 0, gpos = spu2.stats().stream_frames - bgm_guest_f0;
+			const uint64_t hep = bgm ? bgm->epoch() : 0;
+			std::fprintf(audio_log, "%llu %.4f %zu %llu %llu %llu %llu %llu %llu %.1f %llu %d\n", (unsigned long long)vb,
+			             std::chrono::duration<double>(std::chrono::steady_clock::now() - audio_t0).count(),
+			             amix ? amix->queued() : size_t(0), (unsigned long long)ms.underruns,
+			             (unsigned long long)ms.underrun_frames, (unsigned long long)ms.pads, (unsigned long long)hep,
+			             (unsigned long long)hpos, (unsigned long long)gpos,
+			             hep ? (double(hpos) - double(gpos)) / 44.1 : 0.0,
+			             (unsigned long long)(bgm ? bgm->stats().underruns : 0), out ? 1 : 0);
+		}
 		if (!out) return;
 		wav.write(abuf.data(), n);
-#if RT_BOOT_WINDOW
-		if (adev && audio_out_muted) std::fill(abuf.begin(), abuf.end(), int16_t(0));
-		if (adev) {
-			// Keep at most a quarter second queued: when the guest runs slower than real time
-			// the device underruns; faster, the surplus is dropped.
-			const uint32_t queued = SDL_GetQueuedAudioSize(adev) / 4u;
-			// The locked pacer (pacer.h) follows the queue's lead only by a fraction of a percent,
-			// and a window presenting on the display's refresh cannot run faster than the display:
-			// a queue that ran dry (a load, a slow stretch; the device already played silence) is
-			// topped up with silence to the lead (rt-boot's 4 VBLANKs) instead of being refilled
-			// over a minute at the pacer's rate.
-			const uint32_t lead = 4u * rt::spu2::kRate * 1001u / 60000u;
-			if (pace_mode != "audio" && pace_mode != "host" && queued < lead / 4u) {
-				const std::vector<int16_t> zero(size_t(lead - queued) * 2u, 0);
-				SDL_QueueAudio(adev, zero.data(), uint32_t(zero.size() * sizeof(int16_t)));
-				audio_padded += lead - queued;
-			}
-			// --pace display runs the guest at the display's rate (60 Hz: 0.1 % over NTSC): the chunk
-			// is stretched or squeezed by one sample frame (linear) while the queue is more than a
-			// VBLANK off its lead, an inaudible 0.1 % at most.
-			if (pace_display && n > 2 && (queued > lead + 800u || queued + 800u < lead)) {
-				const size_t m = queued > lead ? n - 1 : n + 1;
-				std::vector<int16_t> st(2 * m);
-				for (size_t i = 0; i < m; ++i) {
-					const double x = double(i) * double(n - 1) / double(m - 1);
-					const size_t j = std::min(size_t(x), n - 2);
-					const double f = x - double(j);
-					for (size_t c = 0; c < 2; ++c)
-						st[2 * i + c] = int16_t(std::lround(abuf[2 * j + c] * (1.0 - f) + abuf[2 * (j + 1) + c] * f));
+		std::vector<int16_t>& d = bgm ? rbuf : abuf;  // what the device gets from the guest
+		if (audio_out_muted) std::fill(d.begin(), d.end(), int16_t(0));
+		if (!amix) {
+			// --wav-device without a live device or a clock: the host's music mixed in step with the guest.
+			if (!wav_dev_path.empty()) {
+				if (bgm) {
+					hbuf.resize(2 * n);
+					while (bgm->pump()) {
+					}
+					bgm->render(hbuf.data(), n);
+					if (!audio_out_muted)
+						for (size_t i = 0; i < 2 * n; ++i)
+							d[i] = int16_t(std::clamp<int32_t>(int32_t(d[i]) + int32_t(hbuf[i]), -0x8000, 0x7FFF));
 				}
-				abuf.swap(st);
-				++audio_stretched;
+				wav_dev.write(d.data(), n);
 			}
-			if (queued < rt::spu2::kRate)
-				SDL_QueueAudio(adev, abuf.data(), uint32_t(abuf.size() * sizeof(int16_t)));
-			else
-				audio_dropped += n;
+			return;
 		}
-#endif
+		// Keep at most a second queued: when the guest runs slower than real time the device runs dry (the
+		// ring fades out, then in again); faster, the surplus is dropped.
+		const uint32_t queued = uint32_t(amix->queued());
+		// The locked pacer (pacer.h) follows the queue's lead only by a fraction of a percent,
+		// and a window presenting on the display's refresh cannot run faster than the display:
+		// a queue that ran dry (a load, a slow stretch, a wait for the peer) is topped up with silence
+		// (faded at both ends) instead of being refilled over a minute at the pacer's rate: to the lead
+		// (rt-boot's 4 VBLANKs); with the host's BGM to half of it (only effects and voices wait there, and
+		// the stretch below brings the rest back within seconds).
+		const uint32_t lead = 4u * rt::spu2::kRate * 1001u / 60000u;
+		const bool host_music = bgm && (bgm_stream_own || bgm_voices_own);  // (the music is not in d)
+		if (pace_mode != "audio" && pace_mode != "host" && queued < lead / 4u) {
+			const uint32_t to = host_music ? lead / 2u : lead;
+			amix->pad(to - queued);
+			audio_padded += to - queued;
+		}
+		// --pace display runs the guest at the display's rate (60 Hz: 0.1 % over NTSC): the chunk is stretched
+		// or squeezed while the queue is off its lead. Without the host's BGM by one sample frame while more
+		// than a VBLANK off (an inaudible 0.1 % at most, music included). With it the device's part is effects
+		// and voices only and the lead comes back faster, by up to 8 frames a VBLANK (1 %) once 400 frames
+		// off: a stall's lost lead is rebuilt in seconds instead of half a minute, so short stalls no longer
+		// add up to a padded gap.
+		const uint32_t off = queued > lead ? queued - lead : lead - queued;
+		// (Headless --realtime with --wav-device runs at the device's rate too: the same correction.)
+		const uint32_t band = host_music ? 400u : 800u;
+		if ((pace_display || (realtime && !window)) && n > 16 && off > band) {
+			const size_t k = host_music ? std::min<size_t>(8, 1 + (off - band) / 200u) : 1;
+			const size_t m = queued > lead ? n - k : n + k;
+			std::vector<int16_t> st(2 * m);
+			for (size_t i = 0; i < m; ++i) {
+				const double x = double(i) * double(n - 1) / double(m - 1);
+				const size_t j = std::min(size_t(x), n - 2);
+				const double f = x - double(j);
+				for (size_t c = 0; c < 2; ++c)
+					st[2 * i + c] = int16_t(std::lround(d[2 * j + c] * (1.0 - f) + d[2 * (j + 1) + c] * f));
+			}
+			d.swap(st);
+			++audio_stretched;
+		}
+		if (queued < rt::spu2::kRate) amix->push(d.data(), d.size() / 2);
+		else audio_dropped += n;
 	};
+	// The device's side (bgm_host.h AudioMix): SDL pulls it from its callback, or headless with --wav-device
+	// and --realtime a clock thread does (48 kHz, 1024 frames at a time, as a device would).
+	struct DevCtx {
+		rt::boot::AudioMix* mix = nullptr;
+		WavOut* wav = nullptr;
+		void pull(int16_t* out, size_t frames) {
+			mix->pull(out, frames);
+			if (wav) wav->write(out, frames);
+		}
+	} devctx;
+	std::atomic<bool> vdev_quit{false};
+	std::thread vdev;
+	struct DevStop {  // (declared after amix and bgm: the device and the clock stop before they go)
+		std::function<void()> f;
+		~DevStop() {
+			if (f) f();
+		}
+	} dev_stop;
 #if RT_BOOT_WINDOW
 	if (win && audio && !make_vs) {  // --make-vs-snapshot is silent
+		amix = std::make_unique<rt::boot::AudioMix>();
+		devctx.mix = amix.get();
+		devctx.wav = wav_dev_path.empty() ? nullptr : &wav_dev;
 		SDL_AudioSpec want{}, have{};
 		want.freq = int(rt::spu2::kRate);
 		want.format = AUDIO_S16SYS;
 		want.channels = 2;
 		want.samples = 1024;
-		if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0)
-			adev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-		if (adev) SDL_PauseAudioDevice(adev, 0);
-		else std::fprintf(stderr, "rt-boot: no audio device: %s\n", SDL_GetError());
+		want.callback = [](void* u, Uint8* stream, int len) {
+			static_cast<DevCtx*>(u)->pull(reinterpret_cast<int16_t*>(stream), size_t(len) / 4u);
+		};
+		want.userdata = &devctx;
+		// (no allowed changes: SDL converts to the device's own format and rate behind the callback)
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) adev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+		if (adev) {
+			SDL_PauseAudioDevice(adev, 0);
+		} else {
+			std::fprintf(stderr, "rt-boot: no audio device: %s\n", SDL_GetError());
+			amix.reset();
+		}
 	}
 #endif
+	if (!amix && audio && !window && realtime && !wav_dev_path.empty()) {
+		amix = std::make_unique<rt::boot::AudioMix>();
+		devctx.mix = amix.get();
+		devctx.wav = &wav_dev;
+		vdev = std::thread([&] {
+			std::vector<int16_t> b(2 * 1024);
+			auto t = std::chrono::steady_clock::now();
+			const auto period = std::chrono::nanoseconds(1024ull * 1000000000ull / rt::spu2::kRate);
+			while (!vdev_quit.load(std::memory_order_relaxed)) {
+				t += period;
+				std::this_thread::sleep_until(t);
+				devctx.pull(b.data(), 1024);
+			}
+		});
+	}
+	dev_stop.f = [&] {
+#if RT_BOOT_WINDOW
+		static bool closed = false;  // (adev keeps its number: the report names the clock it paced by)
+		if (adev && !closed) SDL_CloseAudioDevice(adev);
+		closed = true;
+#endif
+		vdev_quit = true;
+		if (vdev.joinable()) vdev.join();
+	};
 	rt::host::HostConfig cfg;
 	cfg.gs_sink = &flips;
 #if RT_BOOT_GS_HW
@@ -3315,6 +3500,23 @@ int main(int argc, char** argv) {
 	int lobby_exit = 0;  // the program's exit code with --lobby (20 original game, 21 back to the room)
 	uint16_t net_local = 0;
 	bool cpu_noted = false;  // The "online cpu" line, once per match flow
+	bool rounds_noted = false;  // The "online rounds" line, once per select and match flow
+	// The round wins (s16) of each side's first fighter (0x875e40, 0x8816e0: +0x5a; 0x370a38 and 0x370cd0
+	// compare them with the rounds to win u16 0x5f2470), for the "round wins" note.
+	uint32_t round_wins[2] = {0, 0};
+	auto note_round_wins = [&](rt::host::Host& h, uint64_t vb) {
+		constexpr uint32_t kWinsP1 = 0x00875e9au, kWinsP2 = 0x0088173au;
+		if (uint16_t(h.read32(rt::boot::online::kSceneWord)) != 4) return;
+		auto half = [&](uint32_t a) { return (h.read32(a & ~3u) >> (8 * (a & 3u))) & 0xffffu; };
+		const uint32_t w0 = half(kWinsP1), w1 = half(kWinsP2), to = half(rt::boot::online::RoundRule::kWins);
+		if (w0 == round_wins[0] && w1 == round_wins[1]) return;
+		round_wins[0] = w0;
+		round_wins[1] = w1;
+		if (w0 + w1 == 0 || w0 > 5 || w1 > 5) return;
+		std::printf("round wins vblank %llu: P1 %u P2 %u (to win %u)%s\n", (unsigned long long)vb, w0, w1, to,
+		            w0 >= to || w1 >= to ? ": the match is won" : "");
+		std::fflush(stdout);
+	};
 	std::unique_ptr<rt::boot::ViewFlip> vflip;  // --view-flip, --net-view left
 	bool net_swap_pad = false;  // --net-view left, the P2 side (set after the handshake)
 	[[maybe_unused]] double net_shift_s = 0, net_hold_s = 0;
@@ -3688,6 +3890,25 @@ int main(int argc, char** argv) {
 			return b;
 		}
 	} rbc;
+	// Measurement (RT_DBG_RB_PROF=1): where a rollback session's snapshots go, the live frames' and the
+	// re-run frames' apart, printed after the rollback line.
+	struct SaveProf {
+		bool on = false;
+		uint64_t n[2] = {}, host_ns[2] = {}, ring_ns[2] = {}, ring_pages[2] = {}, spu2_ns[2] = {}, drv_ns[2] = {},
+		         all_ns[2] = {};
+		void print() const {
+			for (int k = 0; k < 2; ++k) {
+				if (!n[k]) continue;
+				const double d = double(n[k]) * 1e6;
+				std::printf("rb-prof %s saves %llu all_ms %.3f host_ms %.3f ring_ms %.3f ring_pages %.1f objects_ms %.3f "
+				            "spu2_ms %.3f driver_ms %.3f\n",
+				            k ? "rerun" : "live", (unsigned long long)n[k], double(all_ns[k]) / d, double(host_ns[k]) / d,
+				            double(ring_ns[k]) / d, double(ring_pages[k]) / double(n[k]),
+				            double(host_ns[k] - ring_ns[k]) / d, double(spu2_ns[k]) / d, double(drv_ns[k]) / d);
+			}
+		}
+	} sprof;
+	sprof.on = std::getenv("RT_DBG_RB_PROF") != nullptr;
 	int rb_measured = -1;  // the window the last match measured (--net-rollback auto on a rematch)
 	// Writes the deferred lines of the frames that are final (rollback.h Deferred).
 	auto rb_flush = [&](uint64_t verified) {
@@ -3760,6 +3981,7 @@ int main(int argc, char** argv) {
 		if (!rbc.on && !net) return;
 		rb_flush(net ? net->verified() : rbc.tq.verified());
 		std::printf("%s\n", rbc.line(vb, double(rbc.live_round) * 1001.0 / 60000.0).c_str());
+		if (sprof.on) sprof.print();
 		const int m = rbc.fixed ? -1 : rbc.measured();
 		if (m >= 0) rb_measured = m;
 		// Kept for the next run's first match (it may start without the VS-select file's measurement).
@@ -4222,22 +4444,41 @@ int main(int argc, char** argv) {
 	// ring (--rollback-bench ...:ring): the host's part into the incremental ring (main RAM by pages).
 	auto machine_save = [&](rt::host::Host& h, uint64_t vb, std::unique_ptr<MachineSnap>* out, bool reuse = false,
 	                        bool hash = true, bool ring = false) -> bool {
+		const bool prof = sprof.on && ring && rbc.on;
+		const int pk = rbc.target ? 1 : 0;
+		auto pt = [] { return std::chrono::steady_clock::now(); };
+		auto pns = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+			return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count());
+		};
+		const auto p0 = pt();
 		if (stage_for_speed) stage_for_speed->sync_guest();
 		std::unique_ptr<MachineSnap> m = (reuse || ring) && *out ? std::move(*out) : std::make_unique<MachineSnap>();
 		m->host = ring    ? h.save_state_ring(std::move(m->host), rbc.on ? rt::boot::rb::kRingSlots : rbench.ring_slots())
 		          : reuse ? h.save_state(std::move(m->host))
 		                  : h.save_state();
 		if (!m->host) return false;
+		if (prof && h.ring()) {
+			++sprof.n[pk];
+			sprof.host_ns[pk] += pns(p0, pt());
+			sprof.ring_ns[pk] += h.ring()->stats().last_save_ns;
+			sprof.ring_pages[pk] += h.ring()->stats().last_save_pages;
+		}
 		m->hash = hash ? shash.compute(h.time().now(), h.ctx()) : 0;
 		if (stage_for_speed) m->seq_stage = stage_for_speed->seq();
 		if (chars_for_snap) m->seq_chars = chars_for_snap->seq();
 		if (hud_for_snap) m->seq_hud = hud_for_snap->seq();
+		const auto p2 = pt();
 		if (spu_dump) {
 			if (reuse && m->spu) rt::host::SnapAccess::assign(*m->spu, *spu_dump);
 			else m->spu = rt::host::SnapAccess::copy(*spu_dump);
 		}
+		const auto p3 = pt();
 		if (reuse && m->spu2) *m->spu2 = spu2;
 		else m->spu2 = std::make_unique<rt::spu2::Spu2>(spu2);
+		if (prof) {
+			sprof.drv_ns[pk] += pns(p2, p3);
+			sprof.spu2_ns[pk] += pns(p3, pt());
+		}
 		m->replay = replay;
 		m->pad_now = pad_now;
 		m->pad2_now = pad2_now;
@@ -4245,6 +4486,7 @@ int main(int argc, char** argv) {
 		m->skip_mark = simskip.mark();
 		m->vb = vb;
 		*out = std::move(m);
+		if (prof) sprof.all_ns[pk] += pns(p0, pt());
 		return true;
 	};
 	// rollback (a rollback session's load): the native producers' marker numbers keep counting (they
@@ -4759,6 +5001,7 @@ int main(int argc, char** argv) {
 					std::fflush(stdout);
 				}
 				audio_out_muted = m;
+				if (amix) amix->set_bgm_muted(m);
 			}
 			if (sprobe.on() && !rerun) sprobe.probe(vb, h.time().now(), h.ctx(), h.read32(0x005f2420u));
 			// The state hash (state_hash.h) before anything of this VBLANK touches the guest:
@@ -5225,6 +5468,28 @@ int main(int argc, char** argv) {
 				    vg, [&](uint32_t a) { return h.read32(a); },
 				    [&](uint32_t a, uint32_t n, uint32_t v) { rt_mem_write(h.mem(), a, n, v); });
 			}
+			// The room's match length (online_play.h RoundRule): both peers, the same VBLANKs, from the
+			// session's value (0: the game's own, nothing written).
+			if (net && net->rounds()) {
+				rt::boot::online::GuestView rg;
+				const uint32_t sc = h.read32(rt::boot::online::kSceneWord);
+				rg.scene = uint16_t(sc);
+				rg.sub = uint16_t(sc >> 16);
+				rg.mode = uint8_t(h.read32(rt::boot::online::kSessionMode & ~3u) >> (8 * (rt::boot::online::kSessionMode & 3u)));
+				if (rt::boot::online::RoundRule::due(rg) && !rounds_noted && !rerun) {
+					rounds_noted = true;
+					const uint32_t was = (h.read32(rt::boot::online::RoundRule::kOption & ~3u) >>
+					                      (8 * (rt::boot::online::RoundRule::kOption & 3u))) & 0xffffu;
+					std::printf("online rounds vblank %llu: rounds to win %d (the game's own %u)\n", (unsigned long long)vb,
+					            net->rounds(), was + 1);
+					std::fflush(stdout);
+				}
+				if (!rt::boot::online::RoundRule::due(rg)) rounds_noted = false;
+				rt::boot::online::RoundRule::apply(rg, net->rounds(),
+				                                    [&](uint32_t a, uint32_t n, uint32_t v) { rt_mem_write(h.mem(), a, n, v); });
+			}
+			// The fight's round wins (a note only: reads): a line whenever a side's count changes.
+			if ((net || cover) && !rerun) note_round_wins(h, vb);
 			if (trace_speed && vb % 100 == 0 && !rerun) {
 				const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 				// The emulation thread's own CPU time: comparable between runs while other
@@ -5289,6 +5554,21 @@ int main(int argc, char** argv) {
 			if (rerun) {
 				// (the rest is presentation and pacing)
 			} else {
+			// RT_DBG_STALL=EVERY:MS[:FROM] (measurement): the guest thread waits MS ms every EVERY VBLANKs from
+			// VBLANK FROM on, as a wait for a late peer does (the simulation is unchanged; headless --realtime
+			// moves its timeline by the wait as for a net wait).
+			{
+				static const std::array<unsigned long long, 3> stall = [] {
+					std::array<unsigned long long, 3> r{0, 0, 0};
+					if (const char* e = std::getenv("RT_DBG_STALL"))
+						std::sscanf(e, "%llu:%llu:%llu", &r[0], &r[1], &r[2]);
+					return r;
+				}();
+				if (stall[0] && stall[1] && vb >= stall[2] && vb % stall[0] == 0) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(stall[1]));
+					net_shift_s += double(stall[1]) * 1e-3;
+				}
+			}
 #if RT_BOOT_GS_HW
 			if (metal && (latency_on || pace_display || !present_log_path.empty())) {
 				for (const rt::gs::FrameTiming& f : metal->take_frame_timings()) {
@@ -5408,11 +5688,11 @@ int main(int argc, char** argv) {
 						metal->call([t] { t->ren.skip_next_present(); });
 					}
 #endif
-				} else if (adev && pace_mode == "audio") {
-					const uint64_t queued = SDL_GetQueuedAudioSize(adev) / 4u;
+				} else if (adev && amix && pace_mode == "audio") {
+					const uint64_t queued = amix->queued();
 					w = std::min(rt::boot::audio_wait(queued, audio_lead, rt::spu2::kRate), 0.05);
-				} else if (adev && pace_mode != "host") {
-					const uint64_t queued = SDL_GetQueuedAudioSize(adev) / 4u;
+				} else if (adev && amix && pace_mode != "host") {
+					const uint64_t queued = amix->queued();
 					w = locked.on_vblank(wall_now(), (double(queued) - double(audio_lead)) / double(rt::spu2::kRate));
 				} else {
 					w = pacer.on_vblank(wall_now());
@@ -5509,6 +5789,33 @@ int main(int argc, char** argv) {
 		spu.set_voices_idle(sound_voices_idle);
 		spup = &spu;
 	}
+	// --bgm-host: the host's own reader on the same image (its reads hold the image's lock), the worker
+	// unless headless without a clock (then the mix is made in step with the guest, for comparisons). Only
+	// where something hears it: a device, or --wav-device.
+	if (audio && !iso.empty() && bgm_host_mode != "off" && (amix || !wav_dev_path.empty())) {
+		bgm = std::make_unique<rt::boot::BgmHost>(
+		    [&img](uint32_t lsn, uint32_t n, uint8_t* out) {
+			    for (uint32_t k = 0; k < n; ++k)
+				    if (!img.read_user(lsn + k, out + size_t(k) * rt::cdvd::kSector)) return false;
+			    return true;
+		    },
+		    amix != nullptr);
+		if (amix) amix->set_bgm(bgm.get());
+		bgm_enabled = [&] { return bgm_host_mode == "on" || net != nullptr; };
+		bgm_final = [&](uint64_t vb) -> uint64_t {
+			if (rbc.on) return net ? net->verified() : rbc.tq.verified();  // (lockstep: every frame is final)
+			return vb + 1;
+		};
+	}
+	// (the player reads the image: on any way out it stops before the image goes, the device first)
+	struct BgmStop {
+		std::function<void()> f;
+		~BgmStop() { f(); }
+	} bgm_stop{[&] {
+		dev_stop.f();
+		if (amix) amix->set_bgm(nullptr);
+		bgm.reset();
+	}};
 	spu.register_with(h.iop(), 0x00080000u, 0x00080100u);
 	spu_dump = &spu;
 	if (!state_probe_spec.empty()) {
@@ -5989,6 +6296,7 @@ int main(int argc, char** argv) {
 			std::fflush(stdout);
 			adopt_lobby(lc, *lob.socket(), lob.broker(), true);
 			lobby_delay(lob);
+			net_cfg.rounds = lob.session_rounds();
 			// The VS-select file is this side's offer for the first match (else a boot).
 			net_cfg.bases.clear();
 			if (vs_ok) net_cfg.bases.push_back({vs_hdr.frame, vs_hdr.state_hash});
@@ -6127,6 +6435,7 @@ int main(int argc, char** argv) {
 					rt::net::LobbyClient& lc = *lob.client();
 					adopt_lobby(lc, *lob.socket(), lob.broker(), true);
 					lobby_delay(lob);
+					net_cfg.rounds = lob.session_rounds();
 					net_cfg.nickname = lob.nick();
 					net_cfg.bases.clear();
 					if (at_pause && offer == 0) net_cfg.bases.push_back(cont);
@@ -6205,6 +6514,7 @@ int main(int argc, char** argv) {
 				            rt::boot::online::view_turned(om->wants_left, om->port) ? "turned" : "game",
 				            (unsigned long long)base, from, (unsigned long long)net->base_hash(), net->cpu_mask(),
 				            net->cpu_level());
+				std::printf("net rounds %d (%s)\n", net->rounds(), net->rounds() ? "rounds to win, both sides" : "the game's own");
 				std::fflush(stdout);
 				if (base == vb) return 1;
 				if (direct) {
@@ -6251,7 +6561,7 @@ int main(int argc, char** argv) {
 			cc.force_relay = net_force_relay;
 			if (const uint32_t lip = rt::net::local_ip_toward(be)) cc.candidates.push_back(rt::net::Endpoint{lip, sock.port()});
 			rt::net::LobbyClient lobby(cc, [&sock](const rt::net::Endpoint& to, const uint8_t* p, size_t n) { sock.send(to, p, n); });
-			rt::net::AutoMatch am(net_room, net_cfg.delay, net_cfg.nickname);
+			rt::net::AutoMatch am(net_room, net_cfg.delay, net_cfg.nickname, net_cfg.rounds);
 			std::fprintf(stderr, "rt-boot: net: broker %s (profile 0x%016llx)%s\n", be.str().c_str(),
 			             (unsigned long long)net_cfg.profile_id, net_force_relay ? " relay forced" : "");
 #if RT_BOOT_WINDOW
@@ -6339,6 +6649,7 @@ int main(int argc, char** argv) {
 		            pdiff.empty() ? "" : " PROFILES DIFFER (--net-ignore-profile)");
 		if (!pdiff.empty()) std::printf("%s", pdiff.c_str());
 		if (net->turned_mask()) std::printf("net turn_steps ports 0x%x\n", net->turned_mask());
+		std::printf("net rounds %d (%s)\n", net->rounds(), net->rounds() ? "rounds to win, both sides" : "the game's own");
 		rb_start(h);
 		// The profile decides (it fingerprints the simulation); another build with the same
 		// profile (another release, the other platform) is expected, so this is a note only.
@@ -6555,13 +6866,25 @@ int main(int argc, char** argv) {
 		if (!wav_path.empty()) std::printf("wav frames %llu written\n", (unsigned long long)wav.frames());
 		wav.close();
 		if (tvf) std::fclose(tvf);
-#if RT_BOOT_WINDOW
-		if (adev) {
-			std::printf("audio_device dropped_frames %llu padded_frames %llu\n", (unsigned long long)audio_dropped,
-			            (unsigned long long)audio_padded);
-			SDL_CloseAudioDevice(adev);
+		if (amix) {
+			const rt::boot::AudioMix::Stats ms = amix->stats();
+			std::printf("audio_device dropped_frames %llu padded_frames %llu underruns %llu dry_frames %llu pads %llu "
+			            "fades_in %llu\n",
+			            (unsigned long long)audio_dropped, (unsigned long long)audio_padded, (unsigned long long)ms.underruns,
+			            (unsigned long long)ms.underrun_frames, (unsigned long long)ms.pads, (unsigned long long)ms.fades_in);
 		}
-#endif
+		dev_stop.f();
+		if (bgm) {
+			const rt::boot::BgmHost::Stats bh = bgm->stats();
+			std::printf("bgm-host mode %s starts %llu stops %llu ends %llu switches %llu sectors %llu loops %llu "
+			            "underrun_frames %llu read_errors %llu rendered %llu pending %zu\n",
+			            bgm_host_mode.c_str(), (unsigned long long)bh.starts, (unsigned long long)bh.stops,
+			            (unsigned long long)bh.ends, (unsigned long long)bh.switches, (unsigned long long)bh.sectors,
+			            (unsigned long long)bh.loops, (unsigned long long)bh.underruns, (unsigned long long)bh.read_errors,
+			            (unsigned long long)bh.rendered, bgm_pending.size());
+		}
+		if (!wav_dev_path.empty()) std::printf("wav-device frames %llu written\n", (unsigned long long)wav_dev.frames());
+		wav_dev.close();
 	}
 #if RT_BOOT_WINDOW
 	if (win)

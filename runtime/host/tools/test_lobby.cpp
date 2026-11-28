@@ -503,10 +503,19 @@ RT_TEST(two_lobbies_match_and_resume) {
 	a->step(key([](UiInput& i) { i.up = true; }), rt::net::steady_now());
 	a->step(key([](UiInput& i) { i.up = true; }), rt::net::steady_now());
 	RT_CHECK(run_until(*a, *b, [&] { return a->client()->room().delay == 4; }));
+	// The match length: best of 5 (first to 3) by default; the fourth item, up once: best of 3, the room
+	// made again with it.
+	RT_CHECK_EQ(a->client()->room().rounds, 3);
+	RT_CHECK_EQ(a->session_rounds(), 3);
+	a->step(key([](UiInput& i) { i.right = true; }), rt::net::steady_now());
+	a->step(key([](UiInput& i) { i.up = true; }), rt::net::steady_now());
+	RT_CHECK(run_until(*a, *b, [&] { return a->client()->room().rounds == 2; }));
+	RT_CHECK(ia.get("rounds") == "2");
+	RT_CHECK_EQ(a->client()->room().delay, 4);
 	// The other finds it in the list (refreshed every 2 s) and joins.
 	RT_CHECK(run_until(*a, *b, [&] {
 		for (const auto& r : b->client()->rooms())
-			if (r.name == "철권's room" && r.delay == 4) return true;
+			if (r.name == "철권's room" && r.delay == 4 && r.rounds == 2) return true;
 		return false;
 	}));
 	b->step(key([](UiInput& i) { i.ok = true; }), rt::net::steady_now());
@@ -514,7 +523,15 @@ RT_TEST(two_lobbies_match_and_resume) {
 	RT_CHECK(a->is_host());
 	RT_CHECK(!b->is_host());
 	RT_CHECK_EQ(b->session_delay(), 4);
-	// The creator: back to Ready (left twice), Ready -> the side screen, right, confirm.
+	RT_CHECK_EQ(b->session_rounds(), 2);
+	// The joiner cannot change it (the fourth item, up): it stays the host's.
+	for (int i = 0; i < 3; ++i) b->step(key([](UiInput& in) { in.right = true; }), rt::net::steady_now());
+	b->step(key([](UiInput& i) { i.up = true; }), rt::net::steady_now());
+	for (int i = 0; i < 3; ++i) b->step(key([](UiInput& in) { in.left = true; }), rt::net::steady_now());
+	RT_CHECK_EQ(b->session_rounds(), 2);
+	RT_CHECK(ib.get("rounds") == "3");  // its own setting: the default
+	// The creator: back to Ready (left three times), Ready -> the side screen, right, confirm.
+	a->step(key([](UiInput& i) { i.left = true; }), rt::net::steady_now());
 	a->step(key([](UiInput& i) { i.left = true; }), rt::net::steady_now());
 	a->step(key([](UiInput& i) { i.left = true; }), rt::net::steady_now());
 	a->step(key([](UiInput& i) { i.ok = true; }), rt::net::steady_now());
@@ -530,6 +547,10 @@ RT_TEST(two_lobbies_match_and_resume) {
 	RT_CHECK_EQ(int(a->client()->start().your_slot), 0);
 	RT_CHECK_EQ(int(b->client()->start().your_slot), 1);
 	RT_CHECK(a->client()->start().peer_nick == "guest");
+	RT_CHECK_EQ(a->client()->start().rounds, 2);
+	RT_CHECK_EQ(b->client()->start().rounds, 2);
+	RT_CHECK_EQ(a->session_rounds(), 2);
+	RT_CHECK_EQ(b->session_rounds(), 2);
 	RT_CHECK(!a->wants_left());
 	RT_CHECK(b->wants_left());
 	RT_CHECK(ia.get("side") == "right");

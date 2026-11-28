@@ -39,7 +39,9 @@ public:
 	// No tracking: every page writable, nothing recorded.
 	void disarm();
 	bool armed() const { return armed_; }
-	// The pages written since arm() or the last collect(), ascending; they are clean again.
+	// The pages written since arm() or the last collect(), ascending; they are clean again. POSIX: a
+	// superset: a page written in three collects in a row turns hot (left writable, no fault, reported in
+	// every collect until a recheck every 240 collects tracks it again; RT_DBG_TRACK_HOT=0: none).
 	void collect(std::vector<uint32_t>* pages);
 	// Faults taken (POSIX; 0 on Windows): first writes to clean pages.
 	uint64_t faults() const;

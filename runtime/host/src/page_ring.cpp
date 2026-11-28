@@ -58,13 +58,21 @@ uint64_t PageRing::save() {
 		l.data.reset(new uint8_t[l.cap * page_]);
 	}
 	uint8_t* out = l.data.get();
+	// A page written but as at the previous snapshot (the same values written again, or reported
+	// without a write: WriteTrack's hot pages) needs no copy: its content there is its content now,
+	// which a restore finds in a later interval's log or in the shadow.
+	l.pages.clear();
+	size_t logged = 0;
 	for (uint32_t p : dirty_) {
 		uint8_t* s = shadow_.get() + size_t(p) * page_;
+		const uint8_t* m = mem + size_t(p) * page_;
+		if (std::memcmp(s, m, page_) == 0) continue;
 		std::memcpy(out, s, page_);
-		std::memcpy(s, mem + size_t(p) * page_, page_);
+		std::memcpy(s, m, page_);
 		out += page_;
+		l.pages.push_back(p);
+		++logged;
 	}
-	l.pages = dirty_;
 	logs_.push_back(std::move(l));
 	ids_.push_back(++next_id_);
 	while (ids_.size() > slots_) {
@@ -72,8 +80,8 @@ uint64_t PageRing::save() {
 		give_log(std::move(logs_.front()));
 		logs_.pop_front();
 	}
-	st_.pages_saved += dirty_.size();
-	st_.last_save_pages = uint32_t(dirty_.size());
+	st_.pages_saved += logged;
+	st_.last_save_pages = uint32_t(logged);
 	st_.last_save_ns = ns_since(t0);
 	return ids_.back();
 }

@@ -177,11 +177,30 @@ public:
 	// passes clear the effects' bucketed flag 0x40 and the buckets (0x346840), and 0x3ab5c8 empties
 	// the logic's effect list (count 0x5f2a40): the effects' update in the logic phase (0x346aa0)
 	// reads all of it, and its callbacks draw from rand() (124104: one call more at VBLANK 13,076).
+	//
+	// The skipped stage pass also leaves the queue of sorted (transparent) stage meshes alone:
+	// tasks of the logic phase append to it (`stage_mesh_queue` 0x3d5898: records of 0x160 at
+	// 0x1faa410, the record count 0x5f370c, four lists of {key, record} at 0x1fb2910 + list * 0x300
+	// with their counts at 0x1fb2900), and only the stage pass's `stage_mesh_queue_draw` 0x3d52d0
+	// draws and empties it. Left alone, a skipped frame's entries stay queued and the next drawn
+	// frame draws them too, at their old places, once more per frame skipped since: after a rollback
+	// the carousel's lights (stage 3, additive) and other sorted stage meshes are drawn several
+	// times over (the owner's "flashes" on the carousel stage, 2026-11-28). So a skipped render phase empties the queue as 0x3d52d0 would (the
+	// counts only: the records are overwritten by the next appends). Render state only: 0x5f370c is a
+	// hole of the logic hash and 0x1fb2900 lies outside its ranges (logic_hash.h); the appends read
+	// the counts only to cap the queue at 0x60 records. RT_DBG_SKIP_KEEPQ=1: the old behaviour.
 	void clear_flags(rt::host::Host& h) const {
 		static const bool all = std::getenv("RT_DBG_SKIP_FX") != nullptr;  // measurement: OPT1's skip
+		static const bool keepq = std::getenv("RT_DBG_SKIP_KEEPQ") != nullptr;
 		const uint32_t end = kDrawFlags + (model && !all ? 12 : 16);
 		for (uint32_t a = kDrawFlags; a < end; a += 4) rt_mem_write(h.mem(), a, 4, 0);
+		if (!keepq) {
+			rt_mem_write(h.mem(), kMeshQueueCount, 4, 0);
+			for (uint32_t a = kMeshQueueLists; a < kMeshQueueLists + 16; a += 4) rt_mem_write(h.mem(), a, 4, 0);
+		}
 	}
+	static constexpr uint32_t kMeshQueueCount = 0x005f370c;  // stage_mesh_queue's record count
+	static constexpr uint32_t kMeshQueueLists = 0x01fb2900;  // its four lists' counts
 
 	// Where the VBLANK's charge stands (the in-process snapshot carries it: a rollback that loads a
 	// snapshot taken between a VBLANK checkpoint and that VBLANK's render phase charges that VBLANK).

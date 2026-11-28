@@ -197,7 +197,7 @@ struct World {
 		});
 	}
 	SimClient* add(const Endpoint& self, Nat* nat, const std::string& nick, uint64_t profile, const std::string& room,
-	               bool force_relay = false, bool lan_candidate = true) {
+	               bool force_relay = false, bool lan_candidate = true, int rounds = 0) {
 		auto sc = std::make_unique<SimClient>();
 		sc->self = self;
 		ClientConfig cc;
@@ -209,7 +209,7 @@ struct World {
 		cc.seed = uint32_t(self.ip ^ self.port);
 		if (lan_candidate) cc.candidates.push_back(self);
 		sc->c = std::make_unique<LobbyClient>(cc, net.sender(self));
-		sc->am = std::make_unique<AutoMatch>(room, 2, nick);
+		sc->am = std::make_unique<AutoMatch>(room, 2, nick, rounds);
 		SimClient* raw = sc.get();
 		net.add_host(self, nat, [this, raw](const Endpoint& f, const uint8_t* p, size_t n) {
 			if (!raw->c->on_packet(f, p, n, net.now)) raw->other.emplace_back(f, std::string(p, p + n));
@@ -300,6 +300,108 @@ RT_TEST(proto_roundtrip) {
 	RT_CHECK(clean_name("  a\tb\x01  ", 24) == "ab");
 	const std::string k = clean_name("가나다라마바사아자차카타파하", 10);  // 3 bytes each
 	RT_CHECK_EQ(k.size(), 9);
+}
+
+// The match length: optional trailing fields in ROOM, START and CREATE, a trailing block in ROOMS; an
+// older writer's datagram (without them) reads as 0, not given.
+RT_TEST(proto_rounds) {
+	RoomMsg m;
+	m.id = 7;
+	m.name = "r";
+	m.rounds = 3;
+	Writer w = begin(kRoom, 1, 2);
+	m.write(w);
+	{
+		Reader r(w.b.data(), w.b.size());
+		Header h;
+		RoomMsg back;
+		RT_CHECK(read_header(r, &h) && back.read(r));
+		RT_CHECK_EQ(back.rounds, 3);
+	}
+	{
+		Reader r(w.b.data(), w.b.size() - 1);  // as an older broker writes it
+		Header h;
+		RoomMsg back;
+		RT_CHECK(read_header(r, &h) && back.read(r));
+		RT_CHECK_EQ(back.rounds, 0);
+	}
+	StartMsg s;
+	s.peer_nick = "p";
+	s.rounds = 2;
+	Writer ws = begin(kStart, 1, 2);
+	s.write(ws);
+	{
+		Reader r(ws.b.data(), ws.b.size());
+		Header h;
+		StartMsg back;
+		RT_CHECK(read_header(r, &h) && back.read(r));
+		RT_CHECK_EQ(back.rounds, 2);
+		RT_CHECK(back.peer_nick == "p");
+	}
+	{
+		Reader r(ws.b.data(), ws.b.size() - 1);
+		Header h;
+		StartMsg back;
+		RT_CHECK(read_header(r, &h) && back.read(r));
+		RT_CHECK_EQ(back.rounds, 0);
+	}
+	RoomsMsg l;
+	l.total = 2;
+	l.rooms.resize(2);
+	l.rooms[0].name = "a";
+	l.rooms[0].rounds = 3;
+	l.rooms[1].name = "b";
+	l.rooms[1].rounds = 2;
+	Writer wl = begin(kRooms, 1, 0);
+	l.write(wl);
+	{
+		Reader r(wl.b.data(), wl.b.size());
+		Header h;
+		RoomsMsg back;
+		RT_CHECK(read_header(r, &h) && back.read(r));
+		RT_CHECK(back.rooms.size() == 2 && back.rooms[0].rounds == 3 && back.rooms[1].rounds == 2);
+	}
+	{
+		Reader r(wl.b.data(), wl.b.size() - 4);  // without the block (an older broker)
+		Header h;
+		RoomsMsg back;
+		RT_CHECK(read_header(r, &h) && back.read(r));
+		RT_CHECK(back.rooms.size() == 2 && back.rooms[0].rounds == 0 && back.rooms[1].rounds == 0);
+	}
+	RT_CHECK_EQ(clean_rounds(6), 0);
+	RT_CHECK_EQ(clean_rounds(-1), 0);
+	RT_CHECK_EQ(clean_rounds(5), 5);
+}
+
+// The room's match length goes from CREATE to the room list, ROOM and both STARTs; a CREATE without it
+// (an older client) gives 0.
+RT_TEST(room_rounds) {
+	{
+		World w;
+		SimClient* a = w.add(ep(1, 1, 1, 1, 5000), nullptr, "alice", 42, "dojo", false, true, 2);
+		w.run(1.0);
+		SimClient* b = w.add(ep(2, 2, 2, 2, 6000), nullptr, "bob", 42, "dojo", false, true, 3);  // joins: its own unused
+		const bool ok = w.started(10);
+		RT_CHECK(ok);
+		if (!ok) return dump(w);
+		RT_CHECK_EQ(a->c->start().rounds, 2);
+		RT_CHECK_EQ(b->c->start().rounds, 2);
+		RT_CHECK_EQ(a->c->room().rounds, 2);
+		RT_CHECK_EQ(b->c->room().rounds, 2);
+		// b listed the room before joining it
+		bool listed = false;
+		for (const RoomInfo& ri : b->c->rooms()) listed = listed || (ri.name == "dojo" && ri.rounds == 2);
+		RT_CHECK(listed);
+	}
+	{
+		World w;
+		SimClient* a = w.add(ep(1, 1, 1, 1, 5000), nullptr, "alice", 42, "old");  // no rounds: an older client
+		w.run(1.0);
+		SimClient* b = w.add(ep(2, 2, 2, 2, 6000), nullptr, "bob", 42, "old", false, true, 3);
+		RT_CHECK(w.started(10));
+		RT_CHECK_EQ(a->c->start().rounds, 0);
+		RT_CHECK_EQ(b->c->start().rounds, 0);
+	}
 }
 
 RT_TEST(proto_fuzz) {

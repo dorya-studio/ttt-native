@@ -346,6 +346,36 @@ struct VsRules {
 	}
 };
 
+// The room's match length (rounds to win), applied by both simulations at the same VBLANK hooks as
+// VsRules and CpuControl, from the session's value (net_session.h rounds(): the host's, 0 = the game's
+// own) and guest words equal on both. [V the decompiled code]
+//  - The options' "rounds" item is u16 0x5f245a = rounds to win - 1 (0x3b5258 copies it from the save's
+//    option byte 0x442726 at the boot).
+//  - The match flow's substate 1 (0x35ab88) copies it into the session byte 0x4442b6 (session 0x444298
+//    +0x1e; 0x3597e8 and 0x3594a8, mode 7 aside), and the fight's set-up 0x36e220 (substate 4) sets
+//    the rounds to win u16 0x5f2470 = 0x4442b6 + 1 (at most 5), the most rounds u16 0x5f2472 = 2 x - 1,
+//    and the HUD's round marks (0x3c5f68) count from 0x5f2470.
+//  - So in VS (mode 1) at character select (scene 5) the hook writes the option's word (the select ends
+//    many frames later: the match flow's copy takes it), and in the match flow's substates 1-4 also the
+//    session byte (should a frame run substate 1 after the select's last hook, the next hook still comes
+//    before substate 4). Nothing else changes: the HUD and the match's end follow from the game's code.
+struct RoundRule {
+	static constexpr uint32_t kOption = 0x005f245au;   // u16: the options' rounds to win - 1
+	static constexpr uint32_t kSession = 0x004442b6u;  // u8: the session's copy (+0x1e)
+	static constexpr uint32_t kWins = 0x005f2470u;     // u16: the fight's rounds to win (0x36e220)
+	static constexpr int kMin = 1, kMax = 5;
+	static bool due(const GuestView& g) {
+		return g.mode == 1 && (g.scene == 5 || (g.scene == 4 && g.sub >= 1 && g.sub <= 4));
+	}
+	// wins: rounds to win (1-5); anything else writes nothing (the game's own setting).
+	template <class Write>
+	static void apply(const GuestView& g, int wins, Write&& write) {
+		if (wins < kMin || wins > kMax || !due(g)) return;
+		write(kOption, 2u, uint32_t(wins - 1));
+		if (g.scene == 4) write(kSession, 1u, uint32_t(wins - 1));
+	}
+};
+
 // This side's buttons as sent online (after the autopilot): the ways back to the menu removed.
 inline uint16_t mask(uint16_t b, const GuestView& g) {
 	b = uint16_t(b & ~kSelect);

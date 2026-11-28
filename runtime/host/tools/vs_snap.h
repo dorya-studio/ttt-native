@@ -42,7 +42,7 @@ void SnapAccess::io<rt::cdvd::Drive>(rt::snap::Archive& a, rt::cdvd::Drive& d);
 template <>
 inline void SnapAccess::io<rt::spu2::Spu2>(rt::snap::Archive& a, rt::spu2::Spu2& s) {
 	a.tag("SPU2");
-	rt::snap::fields(a, s.ram_, s.voices_, s.keyed_, s.sfifo_, s.spend_, s.s_inter_, s.s_counter_, s.s_pitch_, s.s_vol_l_,
+	rt::snap::fields(a, s.ram_.vec(), s.voices_, s.keyed_, s.sfifo_, s.spend_, s.s_inter_, s.s_counter_, s.s_pitch_, s.s_vol_l_,
 	                 s.s_vol_r_, s.s_mono_, s.s_prev_, s.s_cur_, s.s_last_, s.sq_, s.stats_);
 }
 
@@ -53,9 +53,9 @@ inline void SnapAccess::io<rt::rspu2::Driver>(rt::snap::Archive& a, rt::rspu2::D
 	                 d.fade_left_, d.movie_wait_, d.movie_started_, d.movie_bounded_, d.movie_left_, d.movie_audio_len_,
 	                 d.movie_vol_, d.movie_id_, d.ee_pending_, d.ee_discard_, d.ee_buf_, d.staging_);
 	io(a, d.drive_);
-	rt::snap::fields(a, d.spu_, d.reply_, d.rd_, d.auto_tick_, d.abort_, d.inited_, d.voices_idle_, d.stream_active_,
+	rt::snap::fields(a, d.spu_.vec(), d.reply_, d.rd_, d.auto_tick_, d.abort_, d.inited_, d.voices_idle_, d.stream_active_,
 	                 d.stream_stop_, d.feed_done_, d.stream_lsn_, d.stream_head_, d.stream_body_, d.stream_pos_,
-	                 d.data_lsn_, d.notify_, d.core_, d.volume_, d.track_, d.last_, d.rows_, d.ops_, d.log_, d.counts_,
+	                 d.data_lsn_, d.notify_, d.core_, d.volume_, d.track_, d.last_, d.rows_, d.ops_.v, d.log_.v, d.counts_.v,
 	                 d.stats_);
 }
 

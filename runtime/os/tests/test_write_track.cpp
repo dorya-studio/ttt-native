@@ -92,6 +92,39 @@ RT_TEST(disarmed_records_nothing) {
 	RT_CHECK(std::string(WriteTrack::method()).size() > 0);
 }
 
+// POSIX: a page written in three collects in a row turns hot (writable, reported in every collect);
+// the hot pages are tracked again every 240 collects. Windows: no hot pages (the write watch has no faults).
+RT_TEST(hot_pages_reported_always) {
+	WriteTrack w(8 * 16384);
+	RT_CHECK(w.ok() && w.arm());
+	if (!w.ok()) return;
+	const size_t ps = w.page_size();
+	const bool posix = std::string(WriteTrack::method()) == "protect";
+	for (int k = 0; k < 3; ++k) {
+		w.data()[2 * ps] = uint8_t(k);
+		const std::vector<uint32_t> d = collect(w);
+		RT_CHECK(d.size() == 1 && d[0] == 2);
+	}
+	// Not written: reported all the same while hot (POSIX), not at all on Windows.
+	const std::vector<uint32_t> e = collect(w);
+	RT_CHECK_EQ(e.size(), posix ? 1u : 0u);
+	// Every written page is still reported, the hot one with the others; re-arming keeps it.
+	w.data()[2 * ps + 1] = 9;
+	w.data()[5 * ps] = 1;
+	RT_CHECK(w.arm());
+	w.data()[2 * ps + 2] = 9;
+	w.data()[6 * ps] = 1;
+	const std::vector<uint32_t> f = collect(w);
+	RT_CHECK(f.size() == 2 && f[0] == 2 && f[1] == 6);
+	// The recheck: within 240 collects the page is tracked again and, unwritten, no longer reported.
+	size_t last = 1;
+	for (int k = 0; k < 300; ++k) last = collect(w).size();
+	RT_CHECK_EQ(last, 0u);
+	w.data()[2 * ps] = 1;  // tracked by its fault again
+	const std::vector<uint32_t> g = collect(w);
+	RT_CHECK(g.size() == 1 && g[0] == 2);
+}
+
 RT_TEST(two_at_once) {
 	WriteTrack a(2 * 16384), b(2 * 16384);
 	RT_CHECK(a.ok() && b.ok() && a.arm() && b.arm());

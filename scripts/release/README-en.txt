@@ -85,6 +85,8 @@ Playing online
   computer's address. Play with people you trust.
 - Then: TTT.bat / TTT.command -> Online Versus, enter the broker's address and a nickname,
   Connect. One player creates a room (Square or C), the other joins it (Enter), both press Ready.
+- A room is "Best of 5" (first to 3 round wins) unless its creator, still alone in it, changes the
+  Rounds item to "Best of 3" (first to 2) with up/down; both games then play that match length.
 - Both players need the same TTT-Native version and the same disc (Korean v1.01).
 - If it says "No answer from the broker": check the address, that ttt-broker is running, and that
   UDP port 47700 is open (forwarded) on the broker's side and allowed by its firewall.

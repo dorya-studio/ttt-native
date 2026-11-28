@@ -721,6 +721,55 @@ RT_TEST(cpu_option) {
 	}
 }
 
+// The room's match length (extension block 6): the host's value is the session's; a joiner that knows another
+// one is refused; a peer of block version 5 gets 0 (neither side writes it: the game's own setting).
+RT_TEST(rounds_option) {
+	struct Case {
+		int host, join, session;
+		bool ok;
+	};
+	for (const Case& k : {Case{3, 3, 3, true}, Case{3, 0, 3, true}, Case{2, 0, 2, true}, Case{0, 3, 0, true},
+	                      Case{0, 0, 0, true}, Case{3, 2, 0, false}}) {
+		Session h, j;
+		Config ch = base(1), cj = base(1);
+		ch.rounds = k.host;
+		cj.rounds = k.join;
+		const bool ok = connect(h, j, ch, cj);
+		RT_CHECK_EQ(ok, k.ok);
+		if (!ok) continue;
+		RT_CHECK_EQ(h.rounds(), k.session);
+		RT_CHECK_EQ(j.rounds(), k.session);
+	}
+	{
+		// An O5g joiner (extension block version 5) against a host with a match length: 0 on the host.
+		Session h;
+		Config ch = base(1);
+		ch.host = true;
+		ch.rounds = 3;
+		std::string err;
+		RT_CHECK(h.start(ch, &err));
+		rt::net::UdpSocket old;
+		RT_CHECK(old.open(0, &err));
+		std::vector<uint8_t> b = {'T', 'T', 'N', '1', 2, 1, 0, 0, 0, 0, 0, 0};
+		for (int i = 0; i < 8; ++i) b.push_back(i == 0 ? 1 : 0);
+		for (int i = 0; i < 8; ++i) b.push_back(0);
+		b.insert(b.end(), {2, 0, 0, 0, 0, 0, 0});
+		b.insert(b.end(), {'E', 5, 0, 0xff, 0xff, 0, 0});  // version 5: flags, level -1, window 0, cap 0
+		rt::net::Endpoint to;
+		RT_CHECK(rt::net::resolve("127.0.0.1", h.bound_port(), &to, &err));
+		bool ok = false;
+		std::thread th([&] { ok = h.handshake({}, 2, &err); });
+		for (int i = 0; i < 10; ++i) {
+			old.send(to, b.data(), b.size());
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		th.join();
+		RT_CHECK(ok);
+		RT_CHECK_EQ(h.rounds(), 0);
+		h.stop();
+	}
+}
+
 // O3f: the turned ports (--net-view left) are agreed at the handshake; a version 1 (O3e) peer gets none.
 RT_TEST(turned_option) {
 	struct Case {

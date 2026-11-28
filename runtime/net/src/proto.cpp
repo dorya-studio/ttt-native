@@ -182,6 +182,10 @@ void RoomsMsg::write(Writer& w) const {
 	const size_t n = std::min(rooms.size(), kRoomsPerPage);
 	w.u8(uint8_t(n));
 	for (size_t i = 0; i < n; ++i) rooms[i].write(w);
+	// The rooms' round counts: a trailing block (older clients stop reading before it).
+	w.u8(kRoomsRoundsTag);
+	w.u8(uint8_t(n));
+	for (size_t i = 0; i < n; ++i) w.u8(rooms[i].rounds);
 }
 
 bool RoomsMsg::read(Reader& r) {
@@ -192,6 +196,11 @@ bool RoomsMsg::read(Reader& r) {
 	rooms.assign(n, RoomInfo{});
 	for (auto& ri : rooms)
 		if (!ri.read(r)) return false;
+	// The optional block of round counts (an older broker sends none: 0, not given).
+	if (r.left() >= 2 && r.p[r.at] == kRoomsRoundsTag && r.p[r.at + 1] == n && r.left() >= 2u + n) {
+		r.at += 2;
+		for (auto& ri : rooms) ri.rounds = clean_rounds(r.u8());
+	}
 	return r.ok;
 }
 
@@ -225,6 +234,7 @@ void RoomMsg::write(Writer& w) const {
 	const size_t n = std::min<size_t>(members.size(), 2);
 	w.u8(uint8_t(n));
 	for (size_t i = 0; i < n; ++i) members[i].write(w);
+	w.u8(rounds);  // optional trailing field
 }
 
 bool RoomMsg::read(Reader& r) {
@@ -240,6 +250,7 @@ bool RoomMsg::read(Reader& r) {
 	members.assign(n, Member{});
 	for (auto& m : members)
 		if (!m.read(r)) return false;
+	rounds = r.ok && r.left() >= 1 ? clean_rounds(r.u8()) : 0;
 	return r.ok;
 }
 
@@ -291,6 +302,7 @@ void StartMsg::write(Writer& w) const {
 	w.u8(mode);
 	w.ep(peer);
 	w.str(peer_nick, kMaxNick);
+	w.u8(rounds);  // optional trailing field
 }
 
 bool StartMsg::read(Reader& r) {
@@ -302,6 +314,7 @@ bool StartMsg::read(Reader& r) {
 	mode = r.u8();
 	peer = r.ep();
 	peer_nick = r.str(kMaxNick);
+	rounds = r.ok && r.left() >= 1 ? clean_rounds(r.u8()) : 0;
 	return r.ok;
 }
 

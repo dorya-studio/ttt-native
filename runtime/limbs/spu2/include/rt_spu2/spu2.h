@@ -13,6 +13,7 @@
 #define RT_SPU2_SPU2_H
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -87,13 +88,63 @@ struct Stats {
 	int32_t peak = 0;
 };
 
+// A large block of bytes that machine snapshots copy often (rt-boot's rollback ring: every VBLANK of a
+// round, re-run frames included) and that rarely changes (the sound RAMs: uploads before a match). Each
+// content has a number of its own (taken from one counter for the process at every change: two blocks
+// with the same number hold the same bytes), and an assignment copies the bytes only when the numbers
+// differ. Every write goes through write() (it takes a new number); data() only reads.
+class SnapBytes {
+public:
+	explicit SnapBytes(size_t n) : b_(n, 0), id_(next_id()) {}
+	SnapBytes(const SnapBytes &) = default;
+	SnapBytes &operator=(const SnapBytes &o) {
+		if (this != &o && (id_ != o.id_ || b_.size() != o.b_.size())) {
+			b_ = o.b_;
+			id_ = o.id_;
+		}
+		return *this;
+	}
+	const uint8_t *data() const { return b_.data(); }
+	size_t size() const { return b_.size(); }
+	uint8_t operator[](size_t i) const { return b_[i]; }
+	uint8_t *write() {
+		id_ = next_id();
+		return b_.data();
+	}
+	// The bytes as a vector (the snapshot file's reads and writes): a new number.
+	std::vector<uint8_t> &vec() {
+		id_ = next_id();
+		return b_;
+	}
+	const std::vector<uint8_t> &vec() const { return b_; }
+	uint64_t id() const { return id_; }
+
+private:
+	static uint64_t next_id() {
+		static std::atomic<uint64_t> n{0};
+		return n.fetch_add(1, std::memory_order_relaxed) + 1;
+	}
+	std::vector<uint8_t> b_;
+	uint64_t id_;
+};
+
+// Diagnostics a machine snapshot does not carry back: a copy holds the values, an assignment keeps the
+// target's own (a load leaves the counters and logs as they were: they count what ran, re-run frames
+// too). Nothing the simulation reads.
+template <class T> struct SnapDiag {
+	T v{};
+	SnapDiag() = default;
+	SnapDiag(const SnapDiag &) = default;
+	SnapDiag &operator=(const SnapDiag &) { return *this; }
+};
+
 class Spu2 {
 	// O3g: the snapshot file (rt_snap.hpp) reads and writes the state.
 	friend struct rt::host::SnapAccess;
 
 public:
 	Spu2();
-	uint8_t *ram() { return ram_.data(); }
+	uint8_t *ram() { return ram_.write(); } // (a writable pointer: the RAM counts as changed)
 	const uint8_t *ram() const { return ram_.data(); }
 	void write_ram(uint32_t addr, std::span<const uint8_t> b);
 
@@ -119,15 +170,33 @@ public:
 	size_t stream_queued() const { return sfifo_.size() / 2; } // stereo frames at the stream rate
 	bool stream_playing() const { return !sfifo_.empty(); }
 
+	// The stream's current parameters (as stream_set left them): read-only, for a host-side copy.
+	struct StreamParams {
+		uint16_t pitch = kPitch441;
+		int16_t vol_l = 0, vol_r = 0;
+		uint32_t interleave = 0x400;
+		bool mono = false;
+	};
+	StreamParams stream_params() const { return {s_pitch_, s_vol_l_, s_vol_r_, s_inter_, s_mono_}; }
+
+	// An optional second view of the same output (rt-boot's host BGM player): the "bus" gets the stream
+	// term (when `stream`) and the voices of core 0 in `voices0`, `rest` everything else, each clamped
+	// to 16 bits; `out` stays the full mix, sample for sample as without a split. The state advances
+	// exactly as without it (nothing the simulation reads differs). Either pointer may be null.
+	struct Split {
+		int16_t *rest = nullptr, *bus = nullptr;
+		bool stream = false;
+		uint32_t voices0 = 0;
+	};
 	// Renders `frames` stereo frames at 48 kHz into out (2 * frames int16).
-	void render(int16_t *out, size_t frames);
+	void render(int16_t *out, size_t frames, const Split *split = nullptr);
 	const Stats &stats() const { return stats_; }
 	// RMS of everything rendered so far, per channel, in int16 units.
 	double rms(int ch) const;
 
 private:
 	int32_t voice_sample(Voice &v);
-	std::vector<uint8_t> ram_;
+	SnapBytes ram_;
 	std::array<std::array<Voice, kVoices>, kCores> voices_{};
 	uint32_t keyed_[kCores] = {}; // libspu2's key-on bits per core (the IRX's 0xa1b4)
 	// stream

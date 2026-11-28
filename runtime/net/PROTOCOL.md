@@ -38,7 +38,7 @@ come from the address the broker saw at REGISTER, else ERROR 1):
 | 1 | REGISTER | nonce u32, profile id u64, nickname, version (str, 64), candidate count u8 (up to 4), candidates | WELCOME (repeated REGISTERs with the same nonce get the same WELCOME) |
 | 3 | PING | send time u32 (µs, wrapping), this client's broker round trip u16 ms, its peer round trip u16 ms | PONG |
 | 5 | LIST | offset u16 | ROOMS |
-| 7 | CREATE | name, input delay u8 (1-8) | ROOM (a client in a room leaves it first) |
+| 7 | CREATE | name, input delay u8 (1-8), [rounds u8] | ROOM (a client in a room leaves it first) |
 | 8 | JOIN | room id u32 | ROOM, or ERROR 2, 3, 4 |
 | 9 | LEAVE | - | ROOM with id 0 |
 | 10 | READY | 0 or 1 | ROOM |
@@ -54,10 +54,10 @@ Broker to client:
 |---|---|---|
 | 2 | WELCOME | nonce u32, client id u32, token u32, the client's address as seen (endpoint), keepalive u16 ms, timeout u16 ms |
 | 4 | PONG | the PING's send time u32 |
-| 6 | ROOMS | offset u16, total u16, count u8 (up to 12), per room: id u32, name, P1's nickname, state u8, members u8, delay u8, compatible u8 (the room's profile id equals the asker's), P1's broker round trip u16 ms |
-| 11 | ROOM | id u32 (0: not in a room), name, state u8, delay u8, link mode u8, your slot u8, session key u32, member count u8, per member: slot u8, client id u32, nickname, ready u8, broker round trip u16, peer round trip u16 |
+| 6 | ROOMS | offset u16, total u16, count u8 (up to 12), per room: id u32, name, P1's nickname, state u8, members u8, delay u8, compatible u8 (the room's profile id equals the asker's), P1's broker round trip u16 ms; [the rounds block: `R` u8, count u8 (the same count), per room rounds u8] |
+| 11 | ROOM | id u32 (0: not in a room), name, state u8, delay u8, link mode u8, your slot u8, session key u32, member count u8, per member: slot u8, client id u32, nickname, ready u8, broker round trip u16, peer round trip u16; [rounds u8] |
 | 12 | PEER | room id u32, session key u32, the peer's client id u32, your slot u8, punch time u16 ms, candidate count u8, candidates (the peer's address as the broker sees it first, then its own) |
-| 15 | START | room id u32, session key u32, session id u32, your slot u8, delay u8, link mode u8, the peer's path (direct; zero when relayed), the peer's nickname |
+| 15 | START | room id u32, session key u32, session id u32, your slot u8, delay u8, link mode u8, the peer's path (direct; zero when relayed), the peer's nickname; [rounds u8] |
 | 18 | ERROR | code u8, text |
 
 Peer to peer (client id = the sender's, token = the session key; directly, or inside RELAY):
@@ -68,6 +68,15 @@ Peer to peer (client id = the sender's, token = the session key; directly, or in
 | 21 | PUNCH_ACK | the PUNCH's send time |
 | 22 | PEER_PING | send time u32 |
 | 23 | PEER_PONG | the PEER_PING's send time |
+
+[Brackets] mark an optional trailing field: a reader takes it when the datagram has the bytes and stops
+before it otherwise, so a client or broker without it still reads the rest (no new protocol version). The
+one so far is the room's match length, **rounds** to win (1-5; 0 or absent: not given, the game's own
+setting): the creator's CREATE gives it (rt-boot's lobby: 3, best of 5, by default, or 2), the broker keeps
+it with the room (a repeated CREATE of the room one is alone in is a repeat only with the same name and
+rounds) and returns it in ROOM, START and ROOMS' rounds block. The game itself takes it from the host in
+the session's HELLO_ACK (`runtime/host/tools/net_session.h`, extension block 6), so a match is the same on
+both sides whatever the broker carries.
 
 Room states: 0 open (one member), 1 full, 2 playing. Link modes: 0 none, 1 punching, 2 direct,
 3 relay. Error codes: 1 unknown client (register again), 2 no such room, 3 room full, 4 the

@@ -52,7 +52,7 @@ target_compile_definitions(rt_modbuild PRIVATE
 	RC_MF_MODULE_AARCH64="${_rtb_mf_MODULE_AARCH64}" RC_MF_VU_MODULE="${_rtb_mf_VU_MODULE}" RC_MF_LOCAL="${_rtb_mf_LOCAL}")
 
 add_executable(rt-boot rt_boot.cpp net_session.cpp native_chars.cpp native_stage.cpp native_hud.cpp native_vu1x.cpp asset_track.cpp key_events.cpp display_clock.cpp
-	lobby.cpp lobby_ui.cpp local_setup.cpp)
+	lobby.cpp lobby_ui.cpp local_setup.cpp bgm_host.cpp)
 # The lobby's overlay vertex (rt_render/ui_vertex.h, header only: also where rt_render is not built).
 target_include_directories(rt-boot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../render/include")
 if(APPLE)
@@ -106,6 +106,14 @@ foreach(_t IN ITEMS host_ahead_waits_to_ntsc host_behind_never_waits_then_resync
 	add_test(NAME rt_boot.pacer.${_t} COMMAND rt_boot_pacer_tests ${_t})
 endforeach()
 
+# bgm_host.h (--bgm-host: the host's BGM player and the device mix) on synthetic ADPCM sectors.
+add_executable(rt_boot_bgm_tests test_bgm_host.cpp bgm_host.cpp)
+target_link_libraries(rt_boot_bgm_tests PRIVATE rt_rspu2 rt_spu2 rt_flags rt_test_support)
+foreach(_t IN ITEMS type1_matches_guest_bus type1_plays_through_a_stall stop_fades_and_restart type2_matches_guest_voices
+                    mix_fades_at_gaps)
+	add_test(NAME rt_boot.bgm.${_t} COMMAND rt_boot_bgm_tests ${_t})
+endforeach()
+
 # asset_track.h (--asset-log, --gs-asset-textures) on a synthetic table, load and GIF stream.
 add_executable(rt_boot_asset_tests test_asset_track.cpp asset_track.cpp)
 target_link_libraries(rt_boot_asset_tests PRIVATE rt_gif rt_mem rt_flags)
@@ -127,7 +135,7 @@ endif()
 foreach(_t IN ITEMS lockstep_agree lockstep_loss_jitter profile_refused desync_found sim_parse profile_text state_hash
                     logic_hash broker_direct broker_relay rollback_agree rollback_desync_found rollback_needs_both
                     rollback_queue rollback_window_file logic_hash_session rollback_round_delay rollback_delay0_agree
-                    rollback_window_rises lockstep_auto)
+                    rollback_window_rises lockstep_auto rounds_option)
 	add_test(NAME rt_boot.net.${_t} COMMAND rt_boot_net_tests ${_t})
 endforeach()
 

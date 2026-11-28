@@ -53,7 +53,9 @@ public:
 
 	// Requests (sent at once, repeated until answered).
 	void list(uint16_t offset = 0);
-	void create(const std::string& name, int delay);
+	// rounds: the match length (rounds to win, 1-5; 0: not given, the game's own), an optional field an
+	// older broker ignores.
+	void create(const std::string& name, int delay, int rounds = 0);
 	void join(uint32_t room);
 	void leave();
 	void ready(bool on);
@@ -157,14 +159,15 @@ double steady_now();
 // none, and be ready once the link with the peer is up.
 class AutoMatch {
 public:
-	AutoMatch(std::string room, int delay, std::string nick) : room_(std::move(room)), delay_(delay), nick_(std::move(nick)) {}
+	AutoMatch(std::string room, int delay, std::string nick, int rounds = 0)
+	    : room_(std::move(room)), delay_(delay), rounds_(rounds), nick_(std::move(nick)) {}
 	// Steps the client; returns a line to print when something changed (else empty).
 	std::string step(LobbyClient& c, double now);
 
 private:
 	enum class S { Init, Listing, Joining, Waiting } s_ = S::Init;
 	std::string room_;
-	int delay_;
+	int delay_, rounds_;
 	std::string nick_;
 	uint32_t seen_rooms_ = 0, seen_err_ = 0, joining_ = 0;
 	double listed_at_ = -1;

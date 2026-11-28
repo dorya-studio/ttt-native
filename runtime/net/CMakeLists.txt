@@ -9,7 +9,8 @@
 #   ctest --test-dir build/net --output-on-failure
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 	cmake_minimum_required(VERSION 3.16)
-	project(rt_net VERSION 0.1.0 LANGUAGES CXX)
+	project(rt_net VERSION 0.1.0 LANGUAGES C CXX)
+	include("${CMAKE_CURRENT_SOURCE_DIR}/../../recomp/cmake/provenance.cmake")
 	set(CMAKE_CXX_STANDARD 17)
 	set(CMAKE_CXX_STANDARD_REQUIRED ON)
 	set(CMAKE_CXX_EXTENSIONS OFF)
@@ -44,6 +45,6 @@ if(NOT WIN32)
 endif()
 foreach(_t IN ITEMS proto_roundtrip proto_fuzz lobby_create_join_start punch_open punch_cone_nats
                     punch_same_nat_lan robust_rtt symmetric_nat_relays force_relay profile_refused leave_and_timeout
-                    rate_limit duplicate_rooms_merge rematch loopback_sockets)
+                    rate_limit duplicate_rooms_merge rematch loopback_sockets proto_rounds room_rounds)
 	add_test(NAME rt_net.${_t} COMMAND rt_net_tests ${_t})
 endforeach()

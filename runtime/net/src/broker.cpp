@@ -159,8 +159,10 @@ void Broker::on_packet(const Endpoint& from, const uint8_t* p, size_t n, double 
 			error(from, c->cid, kErrBadRequest);
 			return;
 		}
+		// The match length (an optional trailing byte: an older client sends none, 0).
+		const uint8_t rounds = r.left() >= 1 ? clean_rounds(r.u8()) : 0;
 		if (Room* cur = room_of(*c)) {
-			if (cur->name == name && cur->members[0] == c->cid && !cur->members[1]) {
+			if (cur->name == name && cur->rounds == rounds && cur->members[0] == c->cid && !cur->members[1]) {
 				send_room(*c, cur);  // a repeated CREATE
 				return;
 			}
@@ -178,12 +180,14 @@ void Broker::on_packet(const Endpoint& from, const uint8_t* p, size_t n, double 
 		rm.name = name.empty() ? c->nick : name;
 		rm.profile = c->profile;
 		rm.delay = delay;
+		rm.rounds = rounds;
 		rm.members[0] = c->cid;
 		c->room = id;
 		c->slot = 0;
 		c->ready = false;
 		++st_.rooms_created;
-		log("room %08x '%s' created by %s (delay %u)", id, rm.name.c_str(), c->nick.c_str(), unsigned(delay));
+		log("room %08x '%s' created by %s (delay %u, rounds %u)", id, rm.name.c_str(), c->nick.c_str(), unsigned(delay),
+		    unsigned(rounds));
 		push_room(rm, now);
 		return;
 	}
@@ -367,6 +371,7 @@ void Broker::list(const Client& c, uint16_t offset) {
 		ri.name = rm.name;
 		ri.state = rm.state;
 		ri.delay = rm.delay;
+		ri.rounds = rm.rounds;
 		ri.compatible = rm.profile == c.profile ? 1 : 0;
 		for (const uint32_t mid : rm.members) {
 			const auto it = clients_.find(mid);
@@ -391,6 +396,7 @@ void Broker::send_room(const Client& c, const Room* rm) {
 		m.name = rm->name;
 		m.state = rm->state;
 		m.delay = rm->delay;
+		m.rounds = rm->rounds;
 		m.mode = rm->mode;
 		m.your_slot = c.slot;
 		m.key = rm->key;
@@ -481,6 +487,7 @@ void Broker::send_start(Room& rm, Client& c) {
 	m.session = rm.session;
 	m.your_slot = c.slot;
 	m.delay = rm.delay;
+	m.rounds = rm.rounds;
 	m.mode = rm.mode;
 	m.peer = rm.mode == kLinkDirect ? c.link_path : Endpoint{};
 	m.peer_nick = o->nick;

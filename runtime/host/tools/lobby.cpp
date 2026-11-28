@@ -31,6 +31,16 @@ std::string error_text(uint8_t code, const std::string& text) {
 	}
 }
 
+// The match length as shown: "Best of 5" for 3 rounds to win (0: not known).
+std::string rounds_text(int wins) {
+	if (wins <= 0) return "Set by the host";
+	return "Best of " + std::to_string(2 * wins - 1);
+}
+std::string rounds_hint(int wins) {
+	if (wins <= 0) return "The host's match length";
+	return "First to " + std::to_string(wins) + (wins == 1 ? " round win" : " round wins");
+}
+
 std::string fmt(const char* f, double a) {
 	char b[64];
 	std::snprintf(b, sizeof b, f, a);
@@ -55,6 +65,7 @@ Lobby::Lobby(OnlineIni* ini, LobbyEnv env) : ini_(ini), env_(std::move(env)) {
 	side_ = ini_->get("side", "left") == "right" ? 1 : 0;
 	fullscreen_ = ini_->get_int("fullscreen", 1) != 0;
 	rk_ = rollback_setting(ini_->get("rollback", "auto"));
+	rounds_ = ini_->get_int("rounds", 3) == 2 ? 2 : 3;  // best of 3 or best of 5 (the default)
 	if (addr_.empty()) {
 		const auto r = ini_->recent();
 		if (!r.empty()) addr_ = r.front();
@@ -74,6 +85,7 @@ void Lobby::save_ini() {
 	ini_->set("side", side_ ? "right" : "left");
 	ini_->set_int("fullscreen", fullscreen_ ? 1 : 0);
 	ini_->set("rollback", rk_ == 0 ? "off" : rk_ == 1 ? "auto" : std::to_string(rk_ - 1));
+	ini_->set_int("rounds", rounds_);
 	ini_->save();
 }
 
@@ -190,7 +202,7 @@ void Lobby::step_net(double now) {
 			if (resuming_ && resume_host_) {
 				room_name_ = resume_room_;
 				host_ = true;
-				cl_->create(room_name_, create_delay());
+				cl_->create(room_name_, create_delay(), rounds_);
 				resuming_ = false;
 			}
 		} else if (now - connect_at_ > kConnectWait) {
@@ -255,8 +267,8 @@ void Lobby::step_auto(double now) {
 		auto_create_at_ = now + 3;
 		room_name_ = auto_room_;
 		host_ = true;
-		cl_->create(room_name_, create_delay());
-		std::fprintf(stderr, "rt-boot: lobby: auto: creating room '%s'\n", room_name_.c_str());
+		cl_->create(room_name_, create_delay(), rounds_);
+		std::fprintf(stderr, "rt-boot: lobby: auto: creating room '%s' (rounds to win %d)\n", room_name_.c_str(), rounds_);
 		return;
 	}
 	if (ph != rt::net::Phase::Room) return;
@@ -449,7 +461,7 @@ void Lobby::step_rooms(const UiInput& in, double now) {
 	if (in.create) {
 		room_name_ = utf8_cut(nick_ + "'s room", rt::net::kMaxRoomName);
 		host_ = true;
-		cl_->create(room_name_, create_delay());
+		cl_->create(room_name_, create_delay(), rounds_);
 		set_status("", 0, now);
 	} else if (in.ok && n > 0) {
 		const rt::net::RoomInfo& ri = rooms[size_t(sel_)];
@@ -481,9 +493,9 @@ void Lobby::step_room(const UiInput& in, double now) {
 		go(Screen::Connect);
 		return;
 	}
-	if (cl_->phase() == rt::net::Phase::Lobby && recreate_) {  // made again with the new delay
+	if (cl_->phase() == rt::net::Phase::Lobby && recreate_) {  // made again with the new delay or match length
 		recreate_ = false;
-		cl_->create(room_name_, create_delay());
+		cl_->create(room_name_, create_delay(), rounds_);
 		return;
 	}
 	if (cl_->phase() == rt::net::Phase::Lobby) {  // left, or the room is gone
@@ -499,11 +511,16 @@ void Lobby::step_room(const UiInput& in, double now) {
 	bool ready = false;
 	for (const rt::net::Member& m : rm.members)
 		if (m.slot == rm.your_slot) ready = m.ready != 0;
-	if (in.left) sel_ = (sel_ + 3) % 4;
-	if (in.right) sel_ = (sel_ + 1) % 4;
+	if (in.left) sel_ = (sel_ + kRoomItems - 1) % kRoomItems;
+	if (in.right) sel_ = (sel_ + 1) % kRoomItems;
 	if (in.back) {
 		cl_->leave();
 		return;
+	}
+	if (sel_ == 3 && host_ && alone && (in.up || in.down || in.ok)) {  // the match length: best of 3 or 5
+		rounds_ = (rounds_changed_at_ > 0 ? rounds_ : session_rounds()) == 3 ? 2 : 3;
+		rounds_changed_at_ = now;
+		save_ini();
 	}
 	if (sel_ == 2 && host_ && alone && (in.up || in.down || in.ok)) {
 		dk_ = in.down ? std::max(0, dk_ - 1) : in.up ? std::min(10, dk_ + 1) : (dk_ + 1) % 11;
@@ -512,9 +529,13 @@ void Lobby::step_room(const UiInput& in, double now) {
 	}
 	// The creator alone changed the delay: the room is made again with it (the broker's rooms hold
 	// it; a CREATE of the room one is alone in only repeats it): LEAVE, then CREATE once out.
-	if (delay_changed_at_ > 0 && now - delay_changed_at_ > 0.7) {
+	// The same for the match length, when the broker holds it (an older broker gives 0: the session's
+	// HELLO_ACK carries the host's value, nothing to make again).
+	const bool rounds_due = rounds_changed_at_ > 0 && now - rounds_changed_at_ > 0.7;
+	if ((delay_changed_at_ > 0 && now - delay_changed_at_ > 0.7) || rounds_due) {
 		delay_changed_at_ = -1;
-		if (host_ && alone && rm.delay != create_delay()) {
+		if (rounds_due) rounds_changed_at_ = -1;
+		if (host_ && alone && (rm.delay != create_delay() || (rm.rounds && rm.rounds != rounds_))) {
 			recreate_ = true;
 			cl_->leave();
 		}
@@ -533,7 +554,7 @@ void Lobby::step_room(const UiInput& in, double now) {
 		go(Screen::Side);
 		side_then_ready_ = false;
 		break;
-	case 3: cl_->leave(); break;
+	case 4: cl_->leave(); break;
 	default: break;
 	}
 }
@@ -563,6 +584,16 @@ int Lobby::session_delay() const {
 	if (cl_ && cl_->phase() == rt::net::Phase::Started) return cl_->start().delay;
 	if (cl_ && cl_->phase() == rt::net::Phase::Room) return cl_->room().delay;
 	return create_delay();
+}
+
+int Lobby::session_rounds() const {
+	// The room's value when the broker holds it (also for a joiner who became the host when the creator
+	// left); else the creator's own setting, or 0 for a joiner (the host's HELLO_ACK gives it).
+	int r = 0;
+	if (cl_ && cl_->phase() == rt::net::Phase::Started) r = cl_->start().rounds;
+	else if (cl_ && cl_->phase() == rt::net::Phase::Room) r = cl_->room().rounds;
+	if (r) return r;
+	return host_ || !cl_ ? rounds_ : 0;
 }
 
 double Lobby::link_rtt_ms() const {
@@ -764,7 +795,8 @@ void Lobby::draw_rooms(Canvas& c) const {
 	                      (players == 1 ? " player" : " players"),
 	                  kDim}});
 	c.panel(110, 260, W - 110, 910);
-	const std::pair<float, const char*> cols[5] = {{170, "Room"}, {760, "Host"}, {1150, "Ping"}, {1390, "State"}, {1600, "Delay"}};
+	const std::pair<float, const char*> cols[6] = {{170, "Room"},  {700, "Host"},   {1040, "Ping"},
+	                                               {1270, "State"}, {1450, "Delay"}, {1620, "Rounds"}};
 	for (const auto& [x, s] : cols) c.text(x, 290, s, TextStyle::plain(26, kDim, 1));
 	c.line(150, 336, W - 150, rgba(80, 76, 130), 2);
 	if (rooms.empty()) {
@@ -783,14 +815,16 @@ void Lobby::draw_rooms(Canvas& c) const {
 		} else {
 			c.text(170, y - 14, r.name, TextStyle::plain(36, tc, 1));
 		}
-		c.text(760, y - 12, r.host_nick, TextStyle::plain(32, tc));
+		c.text(700, y - 12, r.host_nick, TextStyle::plain(32, tc));
 		const double ms = (brtt >= 0 ? brtt : 0) + double(r.host_rtt_ms);
-		c.ping_bars(1150, y + 18, ms);
-		c.text(1205, y - 8, fmt("~%.0f ms", ms), TextStyle::plain(30, tc));
+		c.ping_bars(1040, y + 18, ms);
+		c.text(1095, y - 8, fmt("~%.0f ms", ms), TextStyle::plain(30, tc));
 		const char* st = !ok ? "Other version" : r.state == rt::net::kRoomPlaying ? "Playing" : r.members >= 2 ? "Full" : "Open";
 		const uint32_t sc = !ok ? kRed : r.state == rt::net::kRoomPlaying ? kDim : r.members >= 2 ? kAmber : kGreen;
-		c.text(1390, y - 8, st, TextStyle::plain(30, sc, 1));
-		c.text(1600, y - 8, std::to_string(int(r.delay)) + (r.delay == 1 ? " frame" : " frames"), TextStyle::plain(30, tc));
+		c.text(1270, y - 8, st, TextStyle::plain(30, sc, 1));
+		c.text(1450, y - 8, std::to_string(int(r.delay)) + (r.delay == 1 ? " frame" : " frames"), TextStyle::plain(30, tc));
+		// The match length (a room of an older client, or an older broker: not known, "-").
+		c.text(1620, y - 8, r.rounds ? rounds_text(r.rounds) : std::string("-"), TextStyle::plain(30, tc));
 		y += 100;
 	}
 	if (!status_.empty()) draw_status(c, 852);
@@ -851,19 +885,27 @@ void Lobby::draw_room(Canvas& c) const {
 	                              : std::to_string(sd) + (sd == 1 ? " frame (" : " frames (") + fmt("%.0f ms)", sd * 16.68);
 	c.text(W / 2, 612, "Input delay: " + dv, TextStyle::plain(28, kSilver), H::M, V::M);
 	c.text(W / 2, 648, sd < 0 || shown_auto ? "Set from the ping" : "Set by the host", TextStyle::plain(22, kDim), H::M, V::M);
+	// (the creator alone: his choice at once; the room is made again with it a moment later)
+	const int sr = host_ && alone && rounds_changed_at_ > 0 ? rounds_ : session_rounds();
+	c.text(W / 2, 690, sr ? rounds_text(sr) + "  ·  first to " + std::to_string(sr) : std::string("Rounds: set by the host"),
+	       TextStyle::plain(26, kSilver), H::M, V::M);
 	c.panel(110, 750, W - 110, 960);
 	bool ready = false;
 	for (const auto& m : rm.members)
 		if (m.slot == rm.your_slot) ready = m.ready != 0;
-	const std::string item[4] = {ready ? "Cancel Ready" : "Ready", side_ ? "Side: Right" : "Side: Left",
-	                             host_ && alone ? "Delay  " + delay_text() : "Delay  " + std::to_string(std::max(1, sd)),
-	                             "Leave Room"};
-	const std::string hint[4] = {"The match starts when both are ready", "Your side of the screen",
-	                             host_ && alone ? "Input delay: ↑ ↓ changes it" : "Input delay (the host sets it)",
-	                             "Back to the rooms"};
-	float x = 150;
-	for (int i = 0; i < 4; ++i) {
-		const float w = 400, cx = x + (w - 40) / 2;
+	const bool setter = host_ && alone;
+	const std::string item[kRoomItems] = {ready ? "Cancel Ready" : "Ready", side_ ? "Side: Right" : "Side: Left",
+	                                      setter ? "Delay  " + delay_text() : "Delay  " + std::to_string(std::max(1, sd)),
+	                                      sr ? rounds_text(sr) : std::string("Rounds  -"), "Leave Room"};
+	const std::string hint[kRoomItems] = {"Starts when both are ready", "Your side of the screen",
+	                                      setter ? "Input delay: ↑ ↓ changes it" : "Input delay (the host sets it)",
+	                                      setter ? rounds_hint(sr) + ": ↑ ↓"
+	                                      : sr   ? rounds_hint(sr) + " (the host's)"
+	                                             : std::string("Set by the host"),
+	                                      "Back to the rooms"};
+	float x = 130;
+	for (int i = 0; i < kRoomItems; ++i) {
+		const float w = 336, cx = x + (w - 40) / 2;
 		if (i == sel_) {
 			c.bar(x - 10, 790, x + w - 30, 870, false);
 			c.text(cx, 822, item[i], TextStyle::menu(40, true), H::M, V::M);
@@ -874,7 +916,7 @@ void Lobby::draw_room(Canvas& c) const {
 		x += w;
 	}
 	if (!status_.empty()) draw_status(c, 246);  // between the title rule and the panels (O3d: the footer took 990)
-	if (host_ && alone) c.footer({{"Enter / ×", "Select"}, {"← →", "Move"}, {"↑ ↓", "Delay"}, {"Esc / ○", "Leave"}});
+	if (host_ && alone) c.footer({{"Enter / ×", "Select"}, {"← →", "Move"}, {"↑ ↓", "Change"}, {"Esc / ○", "Leave"}});
 	else c.footer({{"Enter / ×", "Select"}, {"← →", "Move"}, {"Esc / ○", "Leave"}});
 }
 

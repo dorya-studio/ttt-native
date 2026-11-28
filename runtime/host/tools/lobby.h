@@ -19,6 +19,14 @@
 // value to the other side (net_session.h), so the broker and the joiner need nothing new. The room
 // then carries 2 (+ the adjustment), shown in the room list as before.
 //
+// The match length (rounds to win, 3 = best of 5 by default, or 2 = best of 3; online.ini rounds=) is the
+// creator's too, changed like the delay (alone in the room: the room is made again) and fixed once the
+// opponent is in. The broker's rooms carry it (CREATE's optional field; the room list and the room show
+// it); the session's HELLO_ACK carries the host's value to the other side (net_session.h extension block
+// 6), and both games write it (online_play.h RoundRule). With an older broker the joiner learns it only
+// there; with an older peer neither side writes it (the game's own setting: first to 2 online, where there
+// is no memory card).
+//
 // After a match (O3d) rt-boot stays: the match pauses where both games are equal and the room
 // screen runs over the game's last picture (back_to_room); the next START continues the game in
 // place (the same opponent) or from the VS character select both machines saved in this process
@@ -76,6 +84,9 @@ int auto_delay(double rtt_ms, int adjust);
 // empty, anything else), 2-8 a window of 1-7 frames ("1".."7"; larger: 7).
 int rollback_setting(const std::string& v);
 
+// The room screen's items: Ready, Side, Delay, Rounds, Leave Room.
+constexpr int kRoomItems = 5;
+
 class Lobby {
 public:
 	enum class Screen { Launcher, Settings, Connect, Rooms, Room, Side, Controls };
@@ -127,6 +138,9 @@ public:
 	int session_delay() const;
 	bool delay_auto() const { return dk_ < 3; }
 	int delay_adjust() const { return dk_ - 1; }  // (auto: -1, 0, +1)
+	// The session's rounds to win: the creator's own setting; the joiner's the room's (START's, ROOM's) value,
+	// 0 when the broker did not carry it (the host's HELLO_ACK then gives it).
+	int session_rounds() const;
 	// The round trip used for the auto delay: the larger of this side's and the members' reports
 	// (-1: not measured yet).
 	double link_rtt_ms() const;
@@ -181,6 +195,9 @@ private:
 	int delay_fixed() const { return dk_ - 2; }
 	int create_delay() const { return delay_auto() ? auto_delay(-1, delay_adjust()) : delay_fixed(); }
 	std::string delay_text() const;  // "auto" (+-1) or the frames
+	// The match length setting: rounds to win (2 best of 3, 3 best of 5; online.ini rounds=, default 3).
+	int rounds_ = 3;
+	double rounds_changed_at_ = -1;
 	int side_ = 0;  // 0 left, 1 right
 	bool fullscreen_ = true, fs_changed_ = false;
 	// O5d: the rollback setting: rk_ 0 off, 1 auto, 2-8 a window of rk_ - 1 frames.

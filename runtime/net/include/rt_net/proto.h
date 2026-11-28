@@ -30,6 +30,12 @@ constexpr size_t kMaxRoomName = 32;    // bytes of UTF-8
 constexpr size_t kMaxCandidates = 4;
 constexpr size_t kRoomsPerPage = 12;
 constexpr size_t kMaxDatagram = 1400;
+// A room's match length: the rounds a player must win (the game's VS option, 1-5). 0: not given (a client
+// or broker older than the field; the game's own setting). These travel as optional trailing fields
+// (PROTOCOL.md section 2): an older reader stops before them, an older writer leaves them out.
+constexpr uint8_t kMaxRounds = 5;
+constexpr uint8_t kRoomsRoundsTag = 'R';  // ROOMS: the block of the rooms' round counts after the rooms
+inline uint8_t clean_rounds(int v) { return v >= 1 && v <= kMaxRounds ? uint8_t(v) : 0; }
 
 enum MsgType : uint8_t {
 	// client -> broker
@@ -183,6 +189,7 @@ struct RoomInfo {
 	uint8_t delay = 2;
 	uint8_t compatible = 1;   // the room's profile id equals the asking client's
 	uint16_t host_rtt_ms = 0; // the host's round trip to the broker
+	uint8_t rounds = 0;       // rounds to win (0: not given); in ROOMS' trailing block, not in the row
 	void write(Writer& w) const;
 	bool read(Reader& r);
 };
@@ -214,6 +221,7 @@ struct RoomMsg {
 	uint8_t your_slot = 0;
 	uint32_t key = 0;  // the session key of the current link attempt (0: none)
 	std::vector<Member> members;
+	uint8_t rounds = 0;  // rounds to win (optional trailing field; 0: not given)
 	void write(Writer& w) const;
 	bool read(Reader& r);
 };
@@ -241,6 +249,7 @@ struct StartMsg {
 	uint8_t your_slot = 0, delay = 2, mode = kLinkDirect;
 	Endpoint peer;  // the peer's path (direct), or zero (relay: through the broker)
 	std::string peer_nick;
+	uint8_t rounds = 0;  // the room's rounds to win (optional trailing field; 0: not given)
 	void write(Writer& w) const;
 	bool read(Reader& r);
 };

@@ -17,7 +17,9 @@
 //    health=H, 40 % by default: shorter rounds) and the stage:
 //    the stage step's row (u16 0x5f2e5e) is set to the match's row of 0x449210 (0-19, then again), so
 //    the match flow's 0x3c38c8 takes that stage instead of the random pick;
-//  - both fighters the game's CPU AI (online_play.h CpuControl, mask 3, the AI level of SPEC).
+//  - both fighters the game's CPU AI (online_play.h CpuControl, mask 3, the AI level of SPEC);
+//  - with SPEC rounds=N (1-5) the match length, rounds to win (online_play.h RoundRule, as a room's);
+//    without it the game's own setting.
 //
 // Everything it writes is a function of guest memory at the VBLANK and the bot's count of selects, so a
 // --replay of its --record with the same --cover-bot gives the same run (the sync test, --rollback-test,
@@ -49,8 +51,9 @@ public:
 	int level = (4 << 8) | 7;  // the AI level (CpuControl::parse_level)
 	int pick_offset = 0;  // the plan starts at this pick (a second run covers other cells and buttons)
 	int health = 40;      // the VS handicap (life %, 1-150; 0x3c5368): shorter rounds than the online 100
+	int rounds = 0;       // rounds to win (online_play.h RoundRule; 0: the game's own)
 
-	// Parses "matches=N,stage=R,level=L:S,offset=K" (any subset). False on a bad item.
+	// Parses "matches=N,stage=R,level=L:S,offset=K,health=H,rounds=W" (any subset). False on a bad item.
 	bool parse(const std::string& spec) {
 		size_t p = 0;
 		while (p < spec.size()) {
@@ -65,6 +68,10 @@ public:
 			else if (k == "stage") first_row = std::atoi(v.c_str());
 			else if (k == "offset") pick_offset = std::atoi(v.c_str());
 			else if (k == "health") health = std::atoi(v.c_str());
+			else if (k == "rounds") {
+				rounds = std::atoi(v.c_str());
+				if (rounds < online::RoundRule::kMin || rounds > online::RoundRule::kMax) return false;
+			}
 			else if (k == "level") {
 				level = online::CpuControl::parse_level(v.c_str());
 				if (level < 0) return false;
@@ -86,6 +93,7 @@ public:
 			for (uint32_t side = 0; side < 2; ++side) write(online::VsRules::kHandicap + side * 6u, 2u, uint32_t(health));
 		}
 		online::CpuControl::apply(g, 3u, level, write);
+		online::RoundRule::apply(g, rounds, write);
 	}
 
 	// Every live VBLANK (not re-run frames), before apply(): the count of selects (the stage's row).

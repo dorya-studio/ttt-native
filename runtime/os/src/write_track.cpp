@@ -5,8 +5,10 @@
 #include "rt_os/write_track.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -91,6 +93,31 @@ struct WriteTrack::Impl {
 	std::unique_ptr<std::atomic<uint8_t>[]> dirty;
 	std::atomic<bool> armed{false};
 	std::atomic<uint64_t> faults{0};
+	// Hot pages: a page written in kHotAfter collects in a row stays writable and counts as written in
+	// every collect (no fault, no protection change: about 6 us less per page and collect on Apple
+	// silicon), until every kHotRecheck collects the hot pages are tracked again and earn it anew.
+	// A collect may so report a page that was not written: the snapshot ring copies it unchanged.
+	// RT_DBG_TRACK_HOT=0: none (every page tracked by its fault).
+	static constexpr uint8_t kHotAfter = 3;
+	static constexpr uint32_t kHotRecheck = 240;
+	bool hot_on = true;
+	std::vector<uint8_t> streak, hot, prot;
+	uint32_t collects = 0;
+	size_t hot_count = 0;
+	// Applies mode to the runs of pages whose flag in v is set.
+	void protect_runs(const std::vector<uint8_t>& v, int mode) {
+		const size_t n = v.size();
+		for (size_t i = 0; i < n;) {
+			if (!v[i]) {
+				++i;
+				continue;
+			}
+			size_t j = i;
+			while (j < n && v[j]) ++j;
+			mprotect(base + i * page, (j - i) * page, mode);
+			i = j;
+		}
+	}
 };
 
 namespace {
@@ -161,6 +188,9 @@ WriteTrack::WriteTrack(size_t bytes) {
 	impl_->page = page_;
 	impl_->dirty.reset(new std::atomic<uint8_t>[pages()]);
 	for (size_t i = 0; i < pages(); ++i) impl_->dirty[i].store(0, std::memory_order_relaxed);
+	impl_->streak.assign(pages(), 0);
+	impl_->hot.assign(pages(), 0);
+	if (const char* e = std::getenv("RT_DBG_TRACK_HOT")) impl_->hot_on = *e != '0';
 	bool placed = false;
 	for (auto& slot : g_tracks) {
 		Impl* none = nullptr;
@@ -199,6 +229,8 @@ bool WriteTrack::arm() {
 		return false;
 	}
 	for (size_t i = 0; i < pages(); ++i) impl_->dirty[i].store(0, std::memory_order_relaxed);
+	// The hot pages stay writable (collect reports them whatever happens to them).
+	if (impl_->hot_count) impl_->protect_runs(impl_->hot, PROT_READ | PROT_WRITE);
 	armed_ = true;
 	return true;
 }
@@ -215,21 +247,34 @@ void WriteTrack::collect(std::vector<uint32_t>* out) {
 	out->clear();
 	if (!base_ || !armed_) return;
 	const size_t n = pages();
-	for (size_t i = 0; i < n;) {
-		if (!impl_->dirty[i].load(std::memory_order_relaxed)) {
-			++i;
+	Impl& t = *impl_;
+	// Every kHotRecheck collects the hot pages are tracked again (reported this once more: they may
+	// have been written since the last collect).
+	const bool recheck = t.hot_count && ++t.collects % Impl::kHotRecheck == 0;
+	t.prot.assign(n, 0);
+	for (size_t i = 0; i < n; ++i) {
+		if (!t.dirty[i].load(std::memory_order_relaxed) && !t.hot[i]) {
+			t.streak[i] = 0;
 			continue;
 		}
-		size_t j = i;
-		while (j < n && impl_->dirty[j].load(std::memory_order_relaxed)) ++j;
-		// Read-only first, then clean (the memory is quiet: no write between the two).
-		mprotect(base_ + i * page_, (j - i) * page_, PROT_READ);
-		for (size_t k = i; k < j; ++k) {
-			impl_->dirty[k].store(0, std::memory_order_relaxed);
-			out->push_back(uint32_t(k));
+		out->push_back(uint32_t(i));
+		if (t.hot[i]) {
+			if (recheck) {  // tracked again
+				t.hot[i] = 0;
+				--t.hot_count;
+				t.streak[i] = 0;
+				t.prot[i] = 1;
+			}
+		} else if (t.hot_on && ++t.streak[i] >= Impl::kHotAfter) {
+			t.hot[i] = 1;  // left writable from now on
+			++t.hot_count;
+		} else {
+			t.prot[i] = 1;
 		}
-		i = j;
 	}
+	// Read-only first, then clean (the memory is quiet: no write between the two).
+	t.protect_runs(t.prot, PROT_READ);
+	for (uint32_t p : *out) t.dirty[p].store(0, std::memory_order_relaxed);
 }
 
 uint64_t WriteTrack::faults() const { return impl_ ? impl_->faults.load(std::memory_order_relaxed) : 0; }

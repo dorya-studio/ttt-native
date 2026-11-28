@@ -60,13 +60,13 @@ Driver::Driver(EeSink ee)
 	      std::memcpy(staging_.data() + off, b.data(), b.size());
 	      return true;
       }),
-      spu_(kSpuRamBytes, 0) {
+      spu_(kSpuRamBytes) {
 	drive_.set_sectors_per_service(kChunkSectors);
 }
 
 uint64_t Driver::count(uint32_t fno) const {
-	auto it = counts_.find(fno);
-	return it == counts_.end() ? 0 : it->second;
+	auto it = counts_.v.find(fno);
+	return it == counts_.v.end() ? 0 : it->second;
 }
 
 void Driver::put_reply_word(int32_t r) {
@@ -329,7 +329,7 @@ void Driver::tick() {
 		uint32_t m = 0;
 		if (rd_.dest < kSpuRamBytes) m = std::min(n, kSpuRamBytes - rd_.dest);
 		if (m < n) ++stats_.clipped;
-		if (m) std::memcpy(spu_.data() + rd_.dest, staging_.data(), m);
+		if (m) std::memcpy(spu_.write() + rd_.dest, staging_.data(), m);
 		if (m && spu2_) spu2_->write_ram(rd_.dest, std::span<const uint8_t>(staging_.data(), m));
 		stats_.bytes_spu += n;
 	} else {
@@ -389,6 +389,31 @@ void Driver::apply_stream_volume() {
 	const int16_t vol = static_cast<int16_t>(std::min<int32_t>(v, 0x3FFF));
 	if (stereo_) spu2_->stream_set(rt::spu2::kPitch441, vol, vol, 0x400, false);
 	else spu2_->stream_set(rt::spu2::kPitch441, static_cast<int16_t>(vol * 0x41 / 100), 0, 0x400, true);
+}
+
+Driver::BgmView Driver::bgm_view() const {
+	BgmView b;
+	b.epoch = stats_.bgm_starts;
+	b.track = bgm_.track;
+	b.type = bgm_.type;
+	b.active = bgm_.active;
+	b.held = bgm_.held;
+	b.movie = movie_audio_;
+	b.stereo = stereo_;
+	b.loop = bgm_.loop;
+	b.left = bgm_.left;
+	b.vol = static_cast<int16_t>(std::min<int32_t>(static_cast<int32_t>((master_ * bgm_.row_vol * fade_) >> 14), 0x3FFF));
+	// The plan bgm_start made of the row (the same arithmetic).
+	if (bgm_.type == 1 && bgm_.track >= 0 && static_cast<uint32_t>(bgm_.track) < kStreamRows) {
+		const StreamRow &r = rows_[static_cast<uint32_t>(bgm_.track)];
+		const int32_t size = static_cast<int32_t>(r.size - kSizeBias);
+		b.first_lsn = data_lsn_ + r.sector - kSectorBias;
+		b.sectors = size > 0 ? (static_cast<uint32_t>(size) + rt::cdvd::kSector - 1) / rt::cdvd::kSector : 0;
+		const uint32_t loop_off = static_cast<int32_t>(r.a5) < 0 ? 0 : r.a5;
+		b.loop_lsn = b.first_lsn + loop_off;
+		b.loop_sectors = b.sectors > loop_off ? b.sectors - loop_off : 0;
+	}
+	return b;
 }
 
 void Driver::bgm_stop() {
@@ -536,8 +561,8 @@ void Driver::run_bytecode(const uint8_t *p, uint32_t n) {
 			return;
 		}
 		ByteOp o{p[i], len > 1 ? p[i + 1] : uint8_t(0), len > 2 ? p[i + 2] : uint8_t(0)};
-		ops_.push_back(o);
-		if (ops_.size() > kLogCap) ops_.erase(ops_.begin(), ops_.begin() + kLogCap / 2);
+		ops_.v.push_back(o);
+		if (ops_.v.size() > kLogCap) ops_.v.erase(ops_.v.begin(), ops_.v.begin() + kLogCap / 2);
 		switch (o.op) {
 		case 0x40: {
 			// '@' (FUN_00000c34, then FUN_00001694 on the worker): the track already playing is
@@ -687,9 +712,9 @@ int32_t Driver::rpc(uint32_t fno, const uint8_t *buf, uint32_t ssize) {
 	if ((fno & 0xF000u) != 0x6000u) put_reply_word(r);
 	last_ = r;
 	e.result = r;
-	if (log_.size() < kLogCap) log_.push_back(e);
+	if (log_.v.size() < kLogCap) log_.v.push_back(e);
 	else ++stats_.log_dropped;
-	++counts_[fno];
+	++counts_.v[fno];
 	if (tick_after) tick();
 	return r;
 }

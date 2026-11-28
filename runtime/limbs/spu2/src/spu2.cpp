@@ -161,12 +161,12 @@ VoiceAttr VoiceAttr::parse(const uint8_t *p) {
 	return a;
 }
 
-Spu2::Spu2() : ram_(kRamBytes, 0) {}
+Spu2::Spu2() : ram_(kRamBytes) {}
 
 void Spu2::write_ram(uint32_t addr, std::span<const uint8_t> b) {
 	if (addr >= kRamBytes) return;
 	const size_t n = std::min<size_t>(b.size(), kRamBytes - addr);
-	std::memcpy(ram_.data() + addr, b.data(), n);
+	std::memcpy(ram_.write() + addr, b.data(), n);
 }
 
 void Spu2::set_voice_attr(uint32_t core, const VoiceAttr &a) {
@@ -324,9 +324,10 @@ void Spu2::stream_push(std::span<const uint8_t> adpcm) {
 	}
 }
 
-void Spu2::render(int16_t *out, size_t frames) {
+void Spu2::render(int16_t *out, size_t frames, const Split *split) {
 	for (size_t f = 0; f < frames; ++f) {
 		int32_t acc[2] = {0, 0};
+		int32_t bus[2] = {0, 0}; // (the split's part, also in acc)
 		for (uint32_t c = 0; c < kCores; ++c)
 			for (uint32_t i = 0; i < kVoices; ++i) {
 				Voice &v = voices_[c][i];
@@ -343,8 +344,14 @@ void Spu2::render(int16_t *out, size_t frames) {
 				v.env.step();
 				const int32_t e = (s * v.env.value) >> 15;
 				// A fixed register volume (15 bits) counts double: 0x3fff is unity gain.
-				acc[0] += (e * (static_cast<int32_t>(v.vol_l) * 2)) >> 15;
-				acc[1] += (e * (static_cast<int32_t>(v.vol_r) * 2)) >> 15;
+				const int32_t l = (e * (static_cast<int32_t>(v.vol_l) * 2)) >> 15;
+				const int32_t r = (e * (static_cast<int32_t>(v.vol_r) * 2)) >> 15;
+				acc[0] += l;
+				acc[1] += r;
+				if (split && c == 0 && (split->voices0 >> i & 1u)) {
+					bus[0] += l;
+					bus[1] += r;
+				}
 			}
 		// The stream: voices 22/23 of core 0 at the stream's pitch.
 		if (!sfifo_.empty()) {
@@ -367,13 +374,24 @@ void Spu2::render(int16_t *out, size_t frames) {
 			const int32_t frac = static_cast<int32_t>(s_counter_ & 0xFFF);
 			int32_t s[2];
 			for (int ch = 0; ch < 2; ++ch) s[ch] = s_last_[ch] + (((s_cur_[ch] - s_last_[ch]) * frac) >> 12);
+			int32_t t[2];
 			if (s_mono_) {
-				const int32_t m = ((s[0] + s[1]) * s_vol_l_ * 2) >> 15;
-				acc[0] += m;
-				acc[1] += m;
+				t[0] = t[1] = ((s[0] + s[1]) * s_vol_l_ * 2) >> 15;
 			} else {
-				acc[0] += (s[0] * s_vol_l_ * 2) >> 15;
-				acc[1] += (s[1] * s_vol_r_ * 2) >> 15;
+				t[0] = (s[0] * s_vol_l_ * 2) >> 15;
+				t[1] = (s[1] * s_vol_r_ * 2) >> 15;
+			}
+			acc[0] += t[0];
+			acc[1] += t[1];
+			if (split && split->stream) {
+				bus[0] += t[0];
+				bus[1] += t[1];
+			}
+		}
+		if (split) {
+			for (int ch = 0; ch < 2; ++ch) {
+				if (split->bus) split->bus[2 * f + ch] = static_cast<int16_t>(clamp16(bus[ch]));
+				if (split->rest) split->rest[2 * f + ch] = static_cast<int16_t>(clamp16(acc[ch] - bus[ch]));
 			}
 		}
 		for (int ch = 0; ch < 2; ++ch) {

@@ -57,6 +57,8 @@ public:
 		if (const char* u = std::getenv("RT_VIEW_FLIP_UP")) up_ = std::atoi(u) % 3;
 		log_ = std::getenv("RT_VIEW_FLIP_LOG") != nullptr;
 		if (const char* g = std::getenv("RT_VIEW_FLIP_GRID_AT")) grid_dbg_ = std::strtoull(g, nullptr, 0);
+		if (const char* o = std::getenv("RT_VIEW_FLIP_OBJ_NEAR")) obj_near_ = std::atof(o);
+		if (const char* o = std::getenv("RT_VIEW_FLIP_OBJ_PIVOT")) obj_pivot_ = std::atof(o);
 	}
 
 	// Whether the view is turned now (the HUD swap, the input swap).
@@ -283,7 +285,14 @@ public:
 	// matrices are collapsed to one point, the game's projection of the first one's origin
 	// (zero-area triangles; the program's GS register writes and the guest's bookkeeping stay as
 	// they are).
+	// The same for an object nearer to the turned eye than the fighters (an origin's turned w below
+	// kObjectPivotFrac times the pivot's w): the game places these objects (crowds, birds, flags)
+	// outside the fight, so under its own camera they are always beyond the fighters (w 7,600 and
+	// more), but the turned eye stands where the game's camera looks past the fighters, among
+	// them. Drawn there, without clipping, one covered the whole picture: stage 4's 17-bone object
+	// flying past the turned eye (turned w 2,070 down to 5 in 17 VBLANKs, game w 17,000).
 	static constexpr double kObjectNearW = 100.0;
+	static constexpr double kObjectPivotFrac = 1.0;
 	bool flip_stream(std::vector<uint8_t>* flat, bool objects = false) {
 		refresh();
 		if (!active_ || !have_pivot_) return false;
@@ -347,13 +356,18 @@ public:
 			default: break;                                 // no data
 			}
 		}
-		if (objects && !turned.empty() && !(min_w >= kObjectNearW)) {
+		if (objects && !turned.empty() && log_ && min_w < 4000)
+			std::fprintf(stderr, "view_flip obj vb %llu n %zu turned_w %.0f game_w %.0f pivot_w %.0f\n", (unsigned long long)vb_,
+			             turned.size(), min_w, double(turned.front().second[3]), piv_w_);
+		const bool near = min_w < obj_pivot_ * piv_w_;  // between the turned eye and the fighters
+		if (objects && !turned.empty() && (!(min_w >= obj_near_) || near)) {
 			// One point for all of them (the first matrix's origin as the game projects it): a
 			// vertex skinned to several bones lands there too.
 			float cols[16] = {};
 			std::memcpy(cols + 12, turned.front().second.data(), 16);
 			for (const auto& t : turned) std::memcpy(d + t.first, cols, 64);
 			++st_.objects_hidden;
+			if (min_w >= obj_near_) ++st_.objects_near;
 		} else if (objects && !turned.empty()) {
 			++st_.objects_turned;
 		}
@@ -627,20 +641,20 @@ public:
 	}
 
 	struct Stats {
-		uint64_t flipped[2] = {}, not_affine = 0, skipped = 0, frames = 0, frames_active = 0, ghosts = 0, ghost_frames = 0, stream_matrices = 0, objects_turned = 0, objects_hidden = 0, fx_moved = 0, fx_unknown = 0, fx_unwinds = 0, fx_kept = 0, lod_swaps = 0, sword_trail = 0, sword_glow = 0, sword_unknown = 0;
+		uint64_t flipped[2] = {}, not_affine = 0, skipped = 0, frames = 0, frames_active = 0, ghosts = 0, ghost_frames = 0, stream_matrices = 0, objects_turned = 0, objects_hidden = 0, objects_near = 0, fx_moved = 0, fx_unknown = 0, fx_unwinds = 0, fx_kept = 0, lod_swaps = 0, sword_trail = 0, sword_glow = 0, sword_unknown = 0;
 	};
 	const Stats& stats() const { return st_; }
 	std::string report() const {
 		char b[512];
 		std::snprintf(b, sizeof b,
 		              "view_flip matrices %llu (screen 0x43be40) %llu (0x43be80) not_affine %llu skipped %llu "
-		              "lod_swaps %llu sword %llu/%llu/%llu fx_moved %llu fx_kept %llu fx_unknown %llu stream_matrices %llu objects %llu/%llu ghost_cells %llu in %llu frames frames %llu active %llu midpoint %.1f %.1f %.1f pivot %.1f %.1f %.1f up %d\n",
+		              "lod_swaps %llu sword %llu/%llu/%llu fx_moved %llu fx_kept %llu fx_unknown %llu stream_matrices %llu objects %llu/%llu (near %llu) ghost_cells %llu in %llu frames frames %llu active %llu midpoint %.1f %.1f %.1f pivot %.1f %.1f %.1f up %d\n",
 		              (unsigned long long)st_.flipped[0], (unsigned long long)st_.flipped[1],
 		              (unsigned long long)st_.not_affine, (unsigned long long)st_.skipped,
 		              (unsigned long long)st_.lod_swaps, (unsigned long long)st_.sword_trail, (unsigned long long)st_.sword_glow,
 		              (unsigned long long)st_.sword_unknown, (unsigned long long)st_.fx_moved, (unsigned long long)st_.fx_kept, (unsigned long long)st_.fx_unknown,
 		              (unsigned long long)st_.stream_matrices, (unsigned long long)st_.objects_turned,
-		              (unsigned long long)st_.objects_hidden, (unsigned long long)st_.ghosts,
+		              (unsigned long long)st_.objects_hidden, (unsigned long long)st_.objects_near, (unsigned long long)st_.ghosts,
 		              (unsigned long long)st_.ghost_frames,
 		              (unsigned long long)st_.frames, (unsigned long long)st_.frames_active, pivot_[0], pivot_[1],
 		              pivot_[2], piv_used_[0], piv_used_[1], piv_used_[2], up_);
@@ -919,6 +933,8 @@ private:
 			if (!read_mat(sa[k], s)) continue;
 			mul(s, v, cm);
 			if (!inverse(cm, c.cinv)) continue;
+			// The fighters' depth (the pivot's w: the same under the game's camera and the turned one).
+			if (k == 0) piv_w_ = cm[0][3] * piv[0] + cm[1][3] * piv[1] + cm[2][3] * piv[2] + cm[3][3];
 			mul(r, c.cinv, t);
 			mul(cm, t, c.k);
 			c.ok = true;
@@ -930,6 +946,9 @@ private:
 	Gate gate_;
 	int up_ = 1;  // the world's vertical axis (TTT: y)
 	bool log_ = false, enabled_ = true;
+	double obj_near_ = kObjectNearW;
+	double obj_pivot_ = kObjectPivotFrac;  // RT_VIEW_FLIP_OBJ_PIVOT
+	double piv_w_ = 0;  // the pivot's depth (w) in this frame
 	uint64_t vb_ = ~0ull;
 	uint32_t last_dir_ = ~0u;
 	bool gate_open_ = false, active_ = false, have_pivot_ = false;

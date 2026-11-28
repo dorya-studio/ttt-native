@@ -83,6 +83,7 @@ private:
 		std::string name;
 		uint64_t profile = 0;
 		uint8_t delay = 2;
+		uint8_t rounds = 0;  // rounds to win (CREATE's optional field; 0: not given)
 		uint32_t members[2] = {0, 0};
 		uint8_t state = kRoomOpen, mode = kLinkNone;
 		uint32_t key = 0, session = 0;

@@ -50,6 +50,11 @@
 // Each side's window and delay only decide whether it predicts or waits (every prediction is checked against
 // the confirmed input), so the two need not switch at one VBLANK; both see the same values long before the
 // next round. Between two O5g builds the rounds may play at input delay 0 (rollback.h round_delay).
+// Extension block version 6: HELLO adds a byte after the cap, the room's match length as the joiner knows it
+// (rounds to win 1-5; 0: not known, e.g. from an older broker), HELLO_ACK a byte after the delay mode, the
+// session's (the host's own value). The host refuses a joiner that knows another non-zero value. With a peer
+// older than version 6 the session's value is 0: neither side writes it (online_play.h RoundRule), the game
+// keeps its own setting, as before.
 // A lost packet costs no round trip: the next one repeats everything unacknowledged. A desync is
 // a state hash (state_hash.h) for one frame that differs between the two.
 //
@@ -146,6 +151,9 @@ struct Config {
 	// the session's own round trip (lockstep_auto()), the lobby's measurement being one UI frame coarse.
 	int delay_adjust = kDelayFixed;
 	static constexpr int kDelayFixed = -9;
+	// The room's match length: rounds to win (1-5; 0: not given, the game's own setting). The host's is the
+	// session's (HELLO_ACK, extension block 6); the joiner's is checked against it when both are given.
+	int rounds = 0;
 };
 
 enum class Result { Ok, Timeout, PeerQuit, Aborted, Desync };
@@ -268,6 +276,9 @@ public:
 	// O3f, after the handshake: the pad ports whose view is turned (bit 0 P1, bit 1 P2), 0 when the
 	// peer is older than O3f.
 	uint8_t turned_mask() const { return turned_mask_; }
+	// After the handshake: the session's rounds to win (both peers write it, online_play.h RoundRule); 0
+	// with a peer older than extension block 6 or when the host gave none (the game's own setting).
+	int rounds() const { return rounds_; }
 	const std::string& peer_name() const { return peer_name_; }
 	const std::string& peer_profile_text() const { return peer_profile_; }
 	uint64_t peer_build() const { return peer_build_; }
@@ -376,6 +387,7 @@ private:
 	bool peer_ext_ = false;                           // O3e: the peer sent the extension block
 	uint8_t peer_ext_version_ = 0;                    // O5d: its version (4: the logic hash in every session)
 	int cpu_level_ = -1;
+	int rounds_ = 0;                                  // the session's rounds to win (extension block 6)
 	// Hashes by frame (pruned): ours, theirs; the first mismatch.
 	std::map<uint64_t, uint64_t> mine_, theirs_;
 	std::deque<std::pair<uint64_t, uint64_t>> recent_;  // our last hashes, sent with every input

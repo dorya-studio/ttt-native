@@ -70,10 +70,11 @@ void LobbyClient::list(uint16_t offset) {
 	request(kList, std::move(w), kRooms);
 }
 
-void LobbyClient::create(const std::string& name, int delay) {
+void LobbyClient::create(const std::string& name, int delay, int rounds) {
 	Writer w = begin(kCreate, cid_, token_);
 	w.str(clean_name(name, kMaxRoomName), kMaxRoomName);
 	w.u8(uint8_t(std::clamp(delay, 1, 8)));
+	if (clean_rounds(rounds)) w.u8(clean_rounds(rounds));  // optional (an older broker ignores it)
 	request(kCreate, std::move(w), kRoom);
 }
 
@@ -430,7 +431,7 @@ std::string AutoMatch::step(LobbyClient& c, double now) {
 			s_ = S::Joining;
 			std::snprintf(b, sizeof b, "broker: joining room '%s' of %s", pick->name.c_str(), pick->host_nick.c_str());
 		} else {
-			c.create(room_.empty() ? nick_ : room_, delay_);
+			c.create(room_.empty() ? nick_ : room_, delay_, rounds_);
 			s_ = S::Joining;
 			joining_ = 0;
 			std::snprintf(b, sizeof b, "broker: creating room '%s' (delay %d)", (room_.empty() ? nick_ : room_).c_str(), delay_);
